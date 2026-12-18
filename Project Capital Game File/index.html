@@ -1073,7 +1073,7 @@ function createDefaultState() {
     sharesHeld: {},
     auctions: JSON.parse(JSON.stringify(INITIAL_AUCTIONS)),
     buildings: JSON.parse(JSON.stringify(HERO_BUILDINGS)),
-    plots: JSON.parse(JSON.stringify(INITIAL_PLOTS)),
+    plots: [], // land is surveyed from real map data (vacant lots + building lots); see LAND & LOTS
     market: GOODS.reduce((acc, g) => {
       const hist = [];
       let p = g.ask;
@@ -1457,6 +1457,9 @@ function cloudDateUTC() {
 }
 
 // ---- shared tile-processing helpers ------------------------------------------------------------
+// The pixel painters below run inside background Web Workers, so painting a tile never stalls a
+// frame. Finished tiles are kept in the browser's Cache Storage: the painted globe is made once,
+// ever, and the clouds once per day (NASA publishes one new cloud picture per day).
 function crNewCanvas(w, h) {
   return typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(w, h) : Object.assign(document.createElement('canvas'), { width: w, height: h });
 }
@@ -1478,7 +1481,8 @@ async function crFetchPixels(url, signal) {
   const cv = crNewCanvas(bmp.width, bmp.height);
   const ctx = cv.getContext('2d', { willReadFrequently: true });
   ctx.drawImage(bmp, 0, 0);
-  return { cv, ctx, img: ctx.getImageData(0, 0, bmp.width, bmp.height), w: bmp.width, h: bmp.height };
+  if (bmp.close) bmp.close();
+  return { cv, ctx, img: ctx.getImageData(0, 0, cv.width, cv.height), w: cv.width, h: cv.height };
 }
 // Separable box blur of a Float32 field (edge-clamped)
 function crBoxBlur(A, w, h, R) {
@@ -1503,82 +1507,10 @@ function crBoxBlur(A, w, h, R) {
 }
 const crSmooth = (e0, e1, v) => { const t = Math.max(0, Math.min(1, (v - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
 
-// ---- REAL + TOON CLOUDS from yesterday's NASA VIIRS pass ----------------------------------------
-// crclouds://real/z/x/y  photo-like clouds (Realistic Earth look)
-// crclouds://toon/z/x/y  puffy cartoon clouds with a soft drop shadow (Stylized globe look)
-function registerCloudProtocol() {
-  if (window._cloudProtocolReady || !maplibregl.addProtocol) return;
-  window._cloudProtocolReady = true;
-  maplibregl.addProtocol('crclouds', async (params, abortController) => {
-    try { return await buildCloudTile(params, abortController); }
-    catch (err) { if (err && err.name === 'AbortError') throw err; return crEmptyTile(); }
-  });
-  async function buildCloudTile(params, abortController) {
-    const m = params.url.match(/crclouds:\/\/(?:(real|toon)\/)?(\d+)\/(\d+)\/(\d+)/);
-    if (!m) throw new Error('bad cloud tile url');
-    const style = m[1] || 'real';
-    const [z, x, y] = [Number(m[2]), Number(m[3]), Number(m[4])];
-    // Toon clouds use the M11-I2-I1 false-color bands: water clouds are white there while snow and ice
-    // show cyan, so winter snowfields are not mistaken for giant cloud blankets
-    const layer = style === 'toon' ? 'VIIRS_NOAA20_CorrectedReflectance_BandsM11-I2-I1' : 'VIIRS_NOAA20_CorrectedReflectance_TrueColor';
-    const url = `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/${layer}/default/${cloudDateUTC()}/GoogleMapsCompatible_Level9/${z}/${y}/${x}.jpg`;
-    const { cv, ctx, img, w, h } = await crFetchPixels(url, abortController.signal);
-    const d = img.data;
-    const A = new Float32Array(w * h), L = new Float32Array(w * h);
-    const lo = style === 'toon' ? 108 : 128, span = style === 'toon' ? 90 : 92;
-    for (let i = 0, p = 0; i < d.length; i += 4, p++) {
-      const r = d[i], g = d[i + 1], b = d[i + 2];
-      const mn = Math.min(r, g, b), mx = Math.max(r, g, b);
-      let a = crSmooth(0, 1, (mn - lo) / span);              // whiteness of the darkest channel
-      const sat = (mx - mn) / (mx + 1);                       // colored land (deserts, fields) is not cloud
-      a *= style === 'toon'
-        ? Math.max(0, Math.min(1, 1 - (sat - 0.2) / 0.2))      // pale-cyan ice clouds pass, saturated cyan snow does not
-        : Math.max(0, Math.min(1, 1 - (sat - 0.10) / 0.16));
-      A[p] = a;
-      L[p] = 0.3 * r + 0.59 * g + 0.11 * b;
-    }
-    if (style === 'toon') {
-      // Blur hard, then threshold: wisps vanish, big cloud masses become rounded cotton-ball blobs
-      const B = crBoxBlur(crBoxBlur(A, w, h, 4), w, h, 4);
-      const C = new Float32Array(w * h);
-      for (let p = 0; p < w * h; p++) C[p] = crSmooth(0.34, 0.48, B[p]);
-      const at = (F, xx, yy) => F[Math.min(h - 1, Math.max(0, yy)) * w + Math.min(w - 1, Math.max(0, xx))];
-      for (let yy = 0; yy < h; yy++) {
-        for (let xx = 0; xx < w; xx++) {
-          const p = yy * w + xx, i = p * 4;
-          const c = C[p];
-          // Lit from the upper-left: puff cores bright white, lower-right rims soft blue-grey
-          const core = crSmooth(0.42, 0.78, at(B, xx - 3, yy - 3));
-          const cr = 196 + 59 * core, cg = 210 + 45 * core, cb = 228 + 27 * core;
-          // Soft drop shadow cast down-right onto the globe
-          const sh = crSmooth(0.36, 0.55, at(B, xx - 6, yy - 7)) * 0.26 * (1 - c);
-          const aOut = c * 0.96 + sh;
-          if (aOut <= 0.002) { d[i + 3] = 0; continue; }
-          d[i] = (cr * c * 0.96 + 26 * sh) / aOut;
-          d[i + 1] = (cg * c * 0.96 + 38 * sh) / aOut;
-          d[i + 2] = (cb * c * 0.96 + 70 * sh) / aOut;
-          d[i + 3] = Math.min(255, aOut * 255);
-        }
-      }
-    } else {
-      // Feather edges (swath gaps, polar-night line, cloud borders) with a box blur
-      const B = crBoxBlur(A, w, h, 4);
-      for (let p = 0; p < w * h; p++) {
-        const lum = L[p], i = p * 4;
-        d[i] = Math.min(255, lum * 0.9 + 26);
-        d[i + 1] = Math.min(255, lum * 0.92 + 26);
-        d[i + 2] = Math.min(255, lum * 0.94 + 30);
-        d[i + 3] = Math.min(A[p], B[p] * 1.6) * 236;
-      }
-    }
-    ctx.putImageData(img, 0, 0);
-    return crCanvasToTile(cv);
-  }
-}
-
-// ---- STYLIZED "STORE-BOUGHT GLOBE" PAINTER -------------------------------------------------------
-// crglobe://z/x/y  -> NASA Blue Marble colors simplified into flat, vivid painted regions,
+// ---- STYLIZED "STORE-BOUGHT GLOBE" PALETTE -------------------------------------------------------
+// NASA Blue Marble colors simplified into flat, vivid painted regions,
 // mountains tinted brown -> white by real elevation, oceans in classic depth bands from real bathymetry.
+const GLOBE_PAINT_VERSION = 1; // bump to repaint every cached globe tile after a palette change
 const GLOBE_LAND_PALETTE = [
   // [Blue Marble source color] -> [painted globe color]
   [[26, 38, 12],   [38, 118, 52]],    // tropical / boreal forest -> deep green
@@ -1601,73 +1533,283 @@ const GLOBE_OCEAN_BANDS = [ // [max depth m (negative), color]
   [-6000, [26, 72, 146]], [-4000, [33, 88, 162]], [-2500, [44, 106, 178]],
   [-1000, [62, 130, 198]], [-200, [98, 164, 218]], [1e9, [150, 206, 236]]
 ];
+
+// Clouds from yesterday's NASA VIIRS pass, keyed to clouds only.
+// style 'real': photo-like clouds (Realistic Earth look) · style 'toon': puffy cartoon clouds with a soft drop shadow
+function crPaintCloudPixels(d, w, h, style) {
+  const A = new Float32Array(w * h), L = new Float32Array(w * h);
+  const lo = style === 'toon' ? 108 : 128, span = style === 'toon' ? 90 : 92;
+  for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+    const r = d[i], g = d[i + 1], b = d[i + 2];
+    const mn = Math.min(r, g, b), mx = Math.max(r, g, b);
+    let a = crSmooth(0, 1, (mn - lo) / span);              // whiteness of the darkest channel
+    const sat = (mx - mn) / (mx + 1);                       // colored land (deserts, fields) is not cloud
+    a *= style === 'toon'
+      ? Math.max(0, Math.min(1, 1 - (sat - 0.2) / 0.2))      // pale-cyan ice clouds pass, saturated cyan snow does not
+      : Math.max(0, Math.min(1, 1 - (sat - 0.10) / 0.16));
+    A[p] = a;
+    L[p] = 0.3 * r + 0.59 * g + 0.11 * b;
+  }
+  if (style === 'toon') {
+    // Blur hard, then threshold: wisps vanish, big cloud masses become rounded cotton-ball blobs
+    const B = crBoxBlur(crBoxBlur(A, w, h, 4), w, h, 4);
+    const C = new Float32Array(w * h);
+    for (let p = 0; p < w * h; p++) C[p] = crSmooth(0.34, 0.48, B[p]);
+    const at = (F, xx, yy) => F[Math.min(h - 1, Math.max(0, yy)) * w + Math.min(w - 1, Math.max(0, xx))];
+    for (let yy = 0; yy < h; yy++) {
+      for (let xx = 0; xx < w; xx++) {
+        const p = yy * w + xx, i = p * 4;
+        const c = C[p];
+        // Lit from the upper-left: puff cores bright white, lower-right rims soft blue-grey
+        const core = crSmooth(0.42, 0.78, at(B, xx - 3, yy - 3));
+        const cr = 196 + 59 * core, cg = 210 + 45 * core, cb = 228 + 27 * core;
+        // Soft drop shadow cast down-right onto the globe
+        const sh = crSmooth(0.36, 0.55, at(B, xx - 6, yy - 7)) * 0.26 * (1 - c);
+        const aOut = c * 0.96 + sh;
+        if (aOut <= 0.002) { d[i + 3] = 0; continue; }
+        d[i] = (cr * c * 0.96 + 26 * sh) / aOut;
+        d[i + 1] = (cg * c * 0.96 + 38 * sh) / aOut;
+        d[i + 2] = (cb * c * 0.96 + 70 * sh) / aOut;
+        d[i + 3] = Math.min(255, aOut * 255);
+      }
+    }
+  } else {
+    // Feather edges (swath gaps, polar-night line, cloud borders) with a box blur
+    const B = crBoxBlur(A, w, h, 4);
+    for (let p = 0; p < w * h; p++) {
+      const lum = L[p], i = p * 4;
+      d[i] = Math.min(255, lum * 0.9 + 26);
+      d[i + 1] = Math.min(255, lum * 0.92 + 26);
+      d[i + 2] = Math.min(255, lum * 0.94 + 30);
+      d[i + 3] = Math.min(A[p], B[p] * 1.6) * 236;
+    }
+  }
+}
+
+function crPaintGlobePixels(d, w, h, E) {
+  const N = w * h;
+  // Light blur of the source colors so regions read as clean painted areas, not photo noise
+  const R0 = new Float32Array(N), G0 = new Float32Array(N), B0 = new Float32Array(N);
+  for (let p = 0; p < N; p++) { R0[p] = d[p * 4]; G0[p] = d[p * 4 + 1]; B0[p] = d[p * 4 + 2]; }
+  const R = crBoxBlur(R0, w, h, 2), G = crBoxBlur(G0, w, h, 2), Bc = crBoxBlur(B0, w, h, 2);
+  const elev = p => E ? (E[p * 4] * 256 + E[p * 4 + 1] + E[p * 4 + 2] / 256) - 32768 : 0;
+  const T2 = 2 * 20 * 20;
+  for (let p = 0; p < N; p++) {
+    const i = p * 4;
+    const r = R0[p], g = G0[p], b = B0[p];
+    const e = elev(p);
+    const isWater = (b > r + 16 && b >= g - 6) || (E && e < -30 && b > r);
+    let or, og, ob;
+    if (isWater) {
+      // Classic globe ocean: light shelf -> deep navy, banded by real depth (fallback: brightness)
+      const depth = E ? e : (0.3 * r + 0.59 * g + 0.11 * b) < 30 ? -5000 : -800;
+      let band = GLOBE_OCEAN_BANDS[GLOBE_OCEAN_BANDS.length - 1][1];
+      for (const [maxD, c] of GLOBE_OCEAN_BANDS) { if (depth <= maxD) { band = c; break; } }
+      [or, og, ob] = band;
+    } else {
+      // Soft nearest-palette mapping: flat painted regions with gentle blends at borders
+      const sr = R[p], sg = G[p], sb = Bc[p];
+      let wsum = 0, ar = 0, ag = 0, ab = 0, best = 1e9, bi = 0;
+      for (let k = 0; k < GLOBE_LAND_PALETTE.length; k++) {
+        const [s, o] = GLOBE_LAND_PALETTE[k];
+        const dr = sr - s[0], dg = sg - s[1], db = sb - s[2];
+        const dist = 0.9 * dr * dr + 1.2 * dg * dg + 0.7 * db * db;
+        if (dist < best) { best = dist; bi = k; }
+        const wt = Math.exp(-dist / T2);
+        wsum += wt; ar += wt * o[0]; ag += wt * o[1]; ab += wt * o[2];
+      }
+      if (wsum > 1e-4) { or = ar / wsum; og = ag / wsum; ob = ab / wsum; }
+      else { [or, og, ob] = GLOBE_LAND_PALETTE[bi][1]; }
+      // Physical-globe mountain tints from real elevation: brown highlands, white peaks
+      if (E && e > 1100) {
+        const k1 = crSmooth(1100, 2800, e) * 0.55;
+        or += (178 - or) * k1; og += (128 - og) * k1; ob += (82 - ob) * k1;
+        const k2 = crSmooth(2800, 4400, e) * 0.45;
+        or += (142 - or) * k2; og += (104 - og) * k2; ob += (76 - ob) * k2;
+        const k3 = crSmooth(4900, 6000, e) * 0.85;
+        or += (246 - or) * k3; og += (247 - og) * k3; ob += (244 - ob) * k3;
+      }
+    }
+    d[i] = or; d[i + 1] = og; d[i + 2] = ob; d[i + 3] = 255;
+  }
+}
+
+// One tile job: fetch -> decode -> paint -> PNG bytes. Runs in a worker (or on the main thread as a fallback).
+async function crTileJob(job, signal) {
+  let out;
+  if (job.kind === 'globe') {
+    const [col, dem] = await Promise.all([
+      crFetchPixels(job.colorUrl, signal),
+      crFetchPixels(job.demUrl, signal).catch(() => null)
+    ]);
+    const E = dem && dem.w === col.w && dem.h === col.h ? dem.img.data : null;
+    crPaintGlobePixels(col.img.data, col.w, col.h, E);
+    out = col;
+  } else {
+    out = await crFetchPixels(job.url, signal);
+    crPaintCloudPixels(out.img.data, out.w, out.h, job.style);
+  }
+  out.ctx.putImageData(out.img, 0, 0);
+  return (await crCanvasToTile(out.cv)).data;
+}
+
+// ---- background painter pool ----
+const CR_TILE_POOL = { workers: [], seq: 0, pending: new Map(), failed: false };
+function crWorkerSource() {
+  return [
+    `const crSmooth = ${crSmooth.toString()};`,
+    `const GLOBE_LAND_PALETTE = ${JSON.stringify(GLOBE_LAND_PALETTE)};`,
+    `const GLOBE_OCEAN_BANDS = ${JSON.stringify(GLOBE_OCEAN_BANDS)};`,
+    ...[crNewCanvas, crCanvasToTile, crFetchPixels, crBoxBlur, crPaintCloudPixels, crPaintGlobePixels, crTileJob].map(f => f.toString()),
+    `self.onmessage = async (e) => {
+      const { id, job } = e.data;
+      try { const buf = await crTileJob(job); self.postMessage({ id, buf }, [buf]); }
+      catch (err) { self.postMessage({ id, err: String((err && err.message) || err) }); }
+    };`
+  ].join('\n');
+}
+function crTilePool() {
+  if (CR_TILE_POOL.failed) return null;
+  if (CR_TILE_POOL.workers.length) return CR_TILE_POOL;
+  try {
+    if (typeof Worker === 'undefined' || typeof OffscreenCanvas === 'undefined') throw new Error('no workers');
+    const url = URL.createObjectURL(new Blob([crWorkerSource()], { type: 'text/javascript' }));
+    const n = Math.max(2, Math.min(4, (navigator.hardwareConcurrency || 4) - 2));
+    for (let i = 0; i < n; i++) {
+      const w = new Worker(url);
+      w._busy = 0;
+      w.onmessage = e => {
+        const p = CR_TILE_POOL.pending.get(e.data.id);
+        if (!p) return;
+        CR_TILE_POOL.pending.delete(e.data.id);
+        w._busy--;
+        if (e.data.err) p.reject(new Error(e.data.err)); else p.resolve(e.data.buf);
+      };
+      w.onerror = () => {
+        // A broken worker hands its jobs back to the main thread and the pool switches off
+        CR_TILE_POOL.failed = true;
+        for (const [id, p] of CR_TILE_POOL.pending) if (p.w === w) { CR_TILE_POOL.pending.delete(id); crTileJob(p.job).then(p.resolve, p.reject); }
+      };
+      CR_TILE_POOL.workers.push(w);
+    }
+  } catch { CR_TILE_POOL.failed = true; return null; }
+  return CR_TILE_POOL;
+}
+function crRunTileJob(job) {
+  const pool = crTilePool();
+  if (!pool) return crTileJob(job);
+  const w = pool.workers.reduce((a, b) => (b._busy < a._busy ? b : a));
+  const id = ++pool.seq;
+  w._busy++;
+  return new Promise((resolve, reject) => {
+    pool.pending.set(id, { resolve, reject, w, job });
+    w.postMessage({ id, job });
+  });
+}
+
+// ---- persistent tile cache (Cache Storage) ----
+let _crCachePromise = null;
+function crTileCache() {
+  if (!_crCachePromise) {
+    _crCachePromise = (typeof caches !== 'undefined' ? caches.open('pc-tiles-v1') : Promise.reject(new Error('no cache'))).catch(() => null);
+  }
+  return _crCachePromise;
+}
+const crCacheKey = path => `https://projectcapital.tiles/${path}`;
+const _crInflight = new Map();
+// Return a painted tile from the cache, or paint it (once, even if several requests ask at the same time)
+function crCachedTile(path, job) {
+  if (_crInflight.has(path)) return _crInflight.get(path).then(buf => ({ data: buf.slice(0) }));
+  const p = (async () => {
+    const cache = await crTileCache();
+    if (cache) {
+      try { const hit = await cache.match(crCacheKey(path)); if (hit) return await hit.arrayBuffer(); } catch {}
+    }
+    const buf = await crRunTileJob(job);
+    if (cache) { try { await cache.put(crCacheKey(path), new Response(buf.slice(0), { headers: { 'Content-Type': 'image/png' } })); } catch {} }
+    return buf;
+  })();
+  _crInflight.set(path, p);
+  p.finally(() => _crInflight.delete(path)).catch(() => {});
+  return p.then(buf => ({ data: buf.slice(0) }));
+}
+function crCloudJob(style, z, x, y, date) {
+  // Toon clouds use the M11-I2-I1 false-color bands: water clouds are white there while snow and ice
+  // show cyan, so winter snowfields are not mistaken for giant cloud blankets
+  const layer = style === 'toon' ? 'VIIRS_NOAA20_CorrectedReflectance_BandsM11-I2-I1' : 'VIIRS_NOAA20_CorrectedReflectance_TrueColor';
+  return { kind: 'cloud', style, url: `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/${layer}/default/${date}/GoogleMapsCompatible_Level9/${z}/${y}/${x}.jpg` };
+}
+function crGlobeJob(z, x, y) {
+  return {
+    kind: 'globe',
+    colorUrl: `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/BlueMarble_ShadedRelief_Bathymetry/default/GoogleMapsCompatible_Level8/${z}/${y}/${x}.jpeg`,
+    demUrl: EARTH_SAT.dem.replace('{z}', z).replace('{x}', x).replace('{y}', y)
+  };
+}
+const crCloudPath = (style, z, x, y, date) => `clouds/${style}/${date}/${z}/${x}/${y}`;
+const crGlobePath = (z, x, y) => `globe/v${GLOBE_PAINT_VERSION}/${z}/${x}/${y}`;
+
+// crclouds://(real|toon)/z/x/y?d=YYYY-MM-DD
+function registerCloudProtocol() {
+  if (window._cloudProtocolReady || !maplibregl.addProtocol) return;
+  window._cloudProtocolReady = true;
+  maplibregl.addProtocol('crclouds', async params => {
+    const m = params.url.match(/crclouds:\/\/(?:(real|toon)\/)?(\d+)\/(\d+)\/(\d+)(?:\?d=([\d-]+))?/);
+    if (!m) return crEmptyTile();
+    const style = m[1] || 'real';
+    const [z, x, y] = [Number(m[2]), Number(m[3]), Number(m[4])];
+    const date = m[5] || cloudDateUTC();
+    try { return await crCachedTile(crCloudPath(style, z, x, y, date), crCloudJob(style, z, x, y, date)); }
+    catch { return crEmptyTile(); }
+  });
+}
+// crglobe://z/x/y
 function registerGlobeProtocol() {
   if (window._globeProtocolReady || !maplibregl.addProtocol) return;
   window._globeProtocolReady = true;
-  maplibregl.addProtocol('crglobe', async (params, abortController) => {
-    try { return await buildGlobeTile(params, abortController); }
-    catch (err) { if (err && err.name === 'AbortError') throw err; return crEmptyTile(); }
-  });
-  async function buildGlobeTile(params, abortController) {
+  maplibregl.addProtocol('crglobe', async params => {
     const m = params.url.match(/crglobe:\/\/(\d+)\/(\d+)\/(\d+)/);
-    if (!m) throw new Error('bad globe tile url');
+    if (!m) return crEmptyTile();
     const [z, x, y] = [Number(m[1]), Number(m[2]), Number(m[3])];
-    const colorUrl = `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/BlueMarble_ShadedRelief_Bathymetry/default/GoogleMapsCompatible_Level8/${z}/${y}/${x}.jpeg`;
-    const demUrl = EARTH_SAT.dem.replace('{z}', z).replace('{x}', x).replace('{y}', y);
-    const [col, dem] = await Promise.all([
-      crFetchPixels(colorUrl, abortController.signal),
-      crFetchPixels(demUrl, abortController.signal).catch(() => null)
-    ]);
-    const { cv, ctx, img, w, h } = col;
-    const d = img.data, N = w * h;
-    // Light blur of the source colors so regions read as clean painted areas, not photo noise
-    const R0 = new Float32Array(N), G0 = new Float32Array(N), B0 = new Float32Array(N);
-    for (let p = 0; p < N; p++) { R0[p] = d[p * 4]; G0[p] = d[p * 4 + 1]; B0[p] = d[p * 4 + 2]; }
-    const R = crBoxBlur(R0, w, h, 2), G = crBoxBlur(G0, w, h, 2), Bc = crBoxBlur(B0, w, h, 2);
-    const E = dem && dem.w === w && dem.h === h ? dem.img.data : null;
-    const elev = p => E ? (E[p * 4] * 256 + E[p * 4 + 1] + E[p * 4 + 2] / 256) - 32768 : 0;
-    const T2 = 2 * 20 * 20;
-    for (let p = 0; p < N; p++) {
-      const i = p * 4;
-      const r = R0[p], g = G0[p], b = B0[p];
-      const e = elev(p);
-      const isWater = (b > r + 16 && b >= g - 6) || (E && e < -30 && b > r);
-      let or, og, ob;
-      if (isWater) {
-        // Classic globe ocean: light shelf -> deep navy, banded by real depth (fallback: brightness)
-        const depth = E ? e : (0.3 * r + 0.59 * g + 0.11 * b) < 30 ? -5000 : -800;
-        let band = GLOBE_OCEAN_BANDS[GLOBE_OCEAN_BANDS.length - 1][1];
-        for (const [maxD, c] of GLOBE_OCEAN_BANDS) { if (depth <= maxD) { band = c; break; } }
-        [or, og, ob] = band;
-      } else {
-        // Soft nearest-palette mapping: flat painted regions with gentle blends at borders
-        const sr = R[p], sg = G[p], sb = Bc[p];
-        let wsum = 0, ar = 0, ag = 0, ab = 0, best = 1e9, bi = 0;
-        for (let k = 0; k < GLOBE_LAND_PALETTE.length; k++) {
-          const [s, o] = GLOBE_LAND_PALETTE[k];
-          const dr = sr - s[0], dg = sg - s[1], db = sb - s[2];
-          const dist = 0.9 * dr * dr + 1.2 * dg * dg + 0.7 * db * db;
-          if (dist < best) { best = dist; bi = k; }
-          const wt = Math.exp(-dist / T2);
-          wsum += wt; ar += wt * o[0]; ag += wt * o[1]; ab += wt * o[2];
-        }
-        if (wsum > 1e-4) { or = ar / wsum; og = ag / wsum; ob = ab / wsum; }
-        else { [or, og, ob] = GLOBE_LAND_PALETTE[bi][1]; }
-        // Physical-globe mountain tints from real elevation: brown highlands, white peaks
-        if (E && e > 1100) {
-          const k1 = crSmooth(1100, 2800, e) * 0.55;
-          or += (178 - or) * k1; og += (128 - og) * k1; ob += (82 - ob) * k1;
-          const k2 = crSmooth(2800, 4400, e) * 0.45;
-          or += (142 - or) * k2; og += (104 - og) * k2; ob += (76 - ob) * k2;
-          const k3 = crSmooth(4900, 6000, e) * 0.85;
-          or += (246 - or) * k3; og += (247 - og) * k3; ob += (244 - ob) * k3;
-        }
+    try { return await crCachedTile(crGlobePath(z, x, y), crGlobeJob(z, x, y)); }
+    catch { return crEmptyTile(); }
+  });
+}
+const cloudTileUrl = style => `crclouds://${style}/{z}/{x}/{y}?d=${cloudDateUTC()}`;
+
+// Background upkeep: pre-paint the whole-Earth view (z0-3) so spinning the globe is instant,
+// drop yesterday's cached clouds, and switch to the new day's clouds once an hour if NASA has posted them.
+function startTileUpkeep() {
+  if (window._tileUpkeepStarted) return;
+  window._tileUpkeepStarted = true;
+  const idle = fn => (window.requestIdleCallback ? requestIdleCallback(fn, { timeout: 4000 }) : setTimeout(fn, 1500));
+  idle(async () => {
+    const cache = await crTileCache();
+    if (!cache) return;
+    const date = cloudDateUTC();
+    try {
+      for (const req of await cache.keys()) {
+        const m = req.url.match(/clouds\/\w+\/([\d-]+)\//);
+        if (m && m[1] !== date) cache.delete(req);
       }
-      d[i] = or; d[i + 1] = og; d[i + 2] = ob; d[i + 3] = 255;
+    } catch {}
+    const jobs = [];
+    for (let z = 0; z <= 3; z++) for (let x = 0; x < 2 ** z; x++) for (let y = 0; y < 2 ** z; y++) {
+      jobs.push(() => crCachedTile(crGlobePath(z, x, y), crGlobeJob(z, x, y)));
+      jobs.push(() => crCachedTile(crCloudPath('toon', z, x, y, date), crCloudJob('toon', z, x, y, date)));
     }
-    ctx.putImageData(img, 0, 0);
-    return crCanvasToTile(cv);
-  }
+    const runNext = async () => { while (jobs.length) { try { await jobs.shift()(); } catch {} } };
+    runNext(); runNext();
+  });
+  setInterval(() => {
+    const date = cloudDateUTC();
+    if (date === window._cloudTilesDate || !map) return;
+    window._cloudTilesDate = date;
+    for (const [src, style] of [['cr-clouds', 'real'], ['cr-clouds-toon', 'toon']]) {
+      const s = map.getSource(src);
+      if (s && s.setTiles) s.setTiles([cloudTileUrl(style)]);
+    }
+  }, 3600 * 1000);
 }
 
 // Mountains rise as you descend from space, then ease flat before the street-level 3D city (z>=12.7)
@@ -1728,6 +1870,9 @@ function autoTiltForZoom(z) {
 async function initRealWorldMap() {
   registerCloudProtocol();
   registerGlobeProtocol();
+  // Painted tiles mostly come from the local cache, so let more of them load in parallel
+  try { maplibregl.setMaxParallelImageRequests(32); } catch {}
+  startTileUpkeep();
   let styleJson;
   try {
     const res = await fetch('https://tiles.openfreemap.org/styles/liberty');
@@ -1952,14 +2097,17 @@ async function initRealWorldMap() {
       type: 'fill',
       source: 'cr-plot-grid',
       minzoom: 14.78,
-      paint: { 'fill-color': ['case', ['==', ['get', 'isFarmland'], true], 'rgba(163, 230, 53, 0.08)', 'rgba(147, 197, 253, 0.06)'] }
+      paint: { 'fill-color': ['case', ['==', ['get', 'kind'], 'lot'], 'rgba(255, 255, 255, 0.025)', ['==', ['get', 'isFarmland'], true], 'rgba(163, 230, 53, 0.08)', 'rgba(147, 197, 253, 0.07)'] }
     });
     map.addLayer({
       id: 'cr-plot-grid-lines',
       type: 'line',
       source: 'cr-plot-grid',
       minzoom: 14.78,
-      paint: { 'line-color': 'rgba(186, 224, 255, 0.58)', 'line-width': 1.15 }
+      paint: {
+        'line-color': ['case', ['==', ['get', 'kind'], 'lot'], 'rgba(214, 222, 232, 0.34)', 'rgba(186, 224, 255, 0.62)'],
+        'line-width': ['case', ['==', ['get', 'kind'], 'lot'], 0.8, 1.2]
+      }
     });
 
     map.addSource('cr-hover-plot', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
@@ -2013,18 +2161,13 @@ async function initRealWorldMap() {
     }
     updateEarthTerrain();
     if (z < 5) window._userAdjustedPitch = false; // back in space: let the camera auto-tilt again
-    if (z >= 14.0 && buildingMeshGroup) {
-      const c = map.getCenter();
-      if (!window._lastStreamPos || Math.hypot(c.lng - window._lastStreamPos.lng, c.lat - window._lastStreamPos.lat) > 0.0022) {
-        rebuildVisibleThreeBuildingsAndRoads();
-      }
-    }
+    // (city chunks stream in from cityStreamTick() each frame: nothing heavy runs inside move events)
     updateZoomChrome();
   });
 
   map.on('moveend', () => {
     if (map.getZoom() >= 13.8) {
-      rebuildVisibleThreeBuildingsAndRoads();
+      requestCityStream();
       if (map.getZoom() >= 14.85 && map.getPitch() < 15 && !window._userAdjustedPitch) {
         map.easeTo({ pitch: 44, duration: 450 });
       }
@@ -2043,26 +2186,28 @@ async function initRealWorldMap() {
 
   map.on('pitchstart', e => { if (e && e.originalEvent) window._userAdjustedPitch = true; });
 
+  // The street style names a few POI icons its sprite sheet doesn't have; give them a blank icon once
+  // (otherwise MapLibre logs a warning for every tile, hundreds per session)
+  map.on('styleimagemissing', e => { try { if (!map.hasImage(e.id)) map.addImage(e.id, { width: 1, height: 1, data: new Uint8Array(4) }); } catch {} });
+
   map.on('idle', () => {
     if (!map || S.ui.insideBuildingId) return;
-    if (map.getZoom() >= 14.78 && window._lastParcelCenter) {
-      const c = map.getCenter();
-      if (Math.hypot(c.lng - window._lastParcelCenter.lng, c.lat - window._lastParcelCenter.lat) > 0.0025 || ROAD_PARCELS.length === 0) {
-        rebuildPlotGridOverlay();
-      }
-    } else if (map.getZoom() >= 14.78 && ROAD_PARCELS.length === 0) {
-      rebuildPlotGridOverlay();
-    } else if (map.getZoom() < 14.78 && ROAD_PARCELS.length > 0) {
-      rebuildPlotGridOverlay();
-    }
-    if (map.getZoom() >= 14.78) rebuildVisibleThreeBuildingsAndRoads();
+    planParcels(); // background lot survey (cached per area, computed off the main thread)
+    if (STREAM.tilesChanged && map.getZoom() >= 14.78) { STREAM.tilesChanged = false; requestCityStream(); }
   });
+
+  // New street tiles arrived: let the streamer pick up buildings that were missing before
+  map.on('data', e => { if (e.sourceId === 'openmaptiles' && e.tile) STREAM.tilesChanged = true; });
 
   map.on('mousedown', e => { if (e.originalEvent.button === 2) window._userAdjustedPitch = true; });
 
+  // Hover readout at most once per frame, and not while the camera is being dragged
   map.on('mousemove', e => {
-    if (!map || S.ui.insideBuildingId || S.ui.activeModal) return;
-    updateMapHoverTooltip(e);
+    if (!map || S.ui.insideBuildingId || S.ui.activeModal || map.isMoving()) return;
+    window._hoverEvt = e;
+    if (window._hoverQueued) return;
+    window._hoverQueued = true;
+    requestAnimationFrame(() => { window._hoverQueued = false; if (window._hoverEvt) updateMapHoverTooltip(window._hoverEvt); });
   });
 
   map.on('click', e => {
@@ -2142,10 +2287,11 @@ function applyMapStyle(style) {
   // Satellite + cloud sources
   style.sources['cr-bluemarble'] = { type: 'raster', tiles: [EARTH_SAT.blueMarble], tileSize: 256, maxzoom: 8 };
   style.sources['cr-s2'] = { type: 'raster', tiles: [EARTH_SAT.s2], tileSize: 256, maxzoom: 12 }; // soft, painterly by city level
-  style.sources['cr-clouds'] = { type: 'raster', tiles: ['crclouds://real/{z}/{x}/{y}'], tileSize: 256, maxzoom: 6 };
+  window._cloudTilesDate = cloudDateUTC();
+  style.sources['cr-clouds'] = { type: 'raster', tiles: [cloudTileUrl('real')], tileSize: 256, maxzoom: 6 };
   // Stylized look: painted store-globe + cartoon clouds (both built in the browser from NASA tiles)
   style.sources['cr-toonglobe'] = { type: 'raster', tiles: ['crglobe://{z}/{x}/{y}'], tileSize: 256, maxzoom: 8 };
-  style.sources['cr-clouds-toon'] = { type: 'raster', tiles: ['crclouds://toon/{z}/{x}/{y}'], tileSize: 256, maxzoom: 5 };
+  style.sources['cr-clouds-toon'] = { type: 'raster', tiles: [cloudTileUrl('toon')], tileSize: 256, maxzoom: 5 };
   const look0 = currentWorldLook();
   const vis = lk => ({ visibility: lk === look0 ? 'visible' : 'none' });
   // The pale Natural Earth relief was the source of the zoomed-out "whitewash"
@@ -2361,11 +2507,11 @@ function setupThreeWorldLayer() {
   sun.shadow.mapSize.width = 2048;
   sun.shadow.mapSize.height = 2048;
   sun.shadow.camera.near = 10;
-  sun.shadow.camera.far = 900;
+  sun.shadow.camera.far = 2200;
   const d = 320;
   sun.shadow.camera.left = -d; sun.shadow.camera.right = d;
   sun.shadow.camera.top = d; sun.shadow.camera.bottom = -d;
-  sun.shadow.bias = -0.0005;
+  sun.shadow.bias = -0.0002; // ~same depth offset in meters as before now that the shadow range is deeper
   threeScene.add(sun);
   window._threeSun = sun;
 
@@ -2381,6 +2527,8 @@ function setupThreeWorldLayer() {
   ground.position.y = 0.05;
   ground.receiveShadow = true;
   threeScene.add(ground);
+  window._threeGround = ground;
+  threeScene.add(sun.target);
 
   buildingMeshGroup = new THREE.Group();
   streetPropsGroup = new THREE.Group();
@@ -2446,7 +2594,25 @@ function setupThreeWorldLayer() {
 
       if (isStreet) updateDynamic3DEntities();
 
-      if (window._threeSun) window._threeSun.castShadow = !!S.settings.shadows;
+      if (window._threeSun) {
+        const sunL = window._threeSun;
+        sunL.castShadow = !!S.settings.shadows;
+        // The sun's shadow box follows the camera (it used to stay at one spot, so shadows vanished after panning).
+        // It widens as you zoom out; the centre snaps to whole shadow-map texels so edges don't shimmer while panning.
+        const half = Math.max(260, Math.min(700, 320 * Math.pow(2, 16.2 - map.getZoom())));
+        const sc = sunL.shadow.camera;
+        if (Math.abs(sc.right - half) / half > 0.06) {
+          sc.left = -half; sc.right = half; sc.top = half; sc.bottom = -half;
+          sc.updateProjectionMatrix();
+        }
+        const texel = (2 * sc.right) / sunL.shadow.mapSize.width;
+        const cm = lngLatToMeters(c.lng, c.lat);
+        const fx = Math.round(cm.x / texel) * texel, fz = Math.round(cm.z / texel) * texel;
+        sunL.position.set(fx + 384, 624, fz - 336); // same sun angle as before, far enough back to cover the whole box
+        sunL.target.position.set(fx, 0, fz);
+        sunL.target.updateMatrixWorld();
+        if (window._threeGround) window._threeGround.position.set(fx, 0.05, fz);
+      }
 
       threeRenderer.resetState();
       threeRenderer.render(threeScene, threeCamera);
@@ -3481,24 +3647,196 @@ function buildBuildingChunk(key, cx, cy, entries, lod = 0) {
   return { key, cx, cy, group: chunkGrp, featCount: entries.length, builtAt: performance.now(), lod };
 }
 
+// ---- CITY STREAMING ---------------------------------------------------------------------------
+// Planning (what is in view) is cheap and only runs when the view really changed. The expensive work
+// (building chunks, growing trees, street details) goes into a queue that is drained a few
+// milliseconds per frame, closest-to-camera first, so the camera never freezes while the city loads.
+const STREAM = {
+  dirty: false, queue: [], lastPlanAt: 0, tilesChanged: false,
+  view: null,           // last planned camera { lng, lat, bearing, pitch, zoom }
+  cells: new Map(),     // ck -> { cx, cy, entries } buildings in view, bucketed by chunk
+  treePolys: [],        // park / wood / lawn polygons in view
+  streetTreeSpots: new Map(), // ck -> [{ lng, lat, sc, kind }]
+  treeChunks: new Map(),      // ck -> { spots, sig, lod }  (tree positions per chunk)
+  treeTiles: new Map(),       // tk -> THREE.Group  (one set of instanced meshes per 3x3 chunks = few draw calls)
+  treeTilesDirty: new Set(), lastTreeFlush: 0,
+  needRoads: false, needTreePolys: false
+};
+function requestCityStream() { STREAM.dirty = true; }
+
+// Has the camera moved/turned enough that new chunks may have come into view?
+function cityViewChanged() {
+  const v = STREAM.view;
+  if (!v) return true;
+  const c = map.getCenter();
+  return Math.hypot(c.lng - v.lng, c.lat - v.lat) > 0.0018 ||
+    Math.abs(((map.getBearing() - v.bearing + 540) % 360) - 180) > 14 ||
+    Math.abs(map.getPitch() - v.pitch) > 9 ||
+    Math.abs(map.getZoom() - v.zoom) > 0.45;
+}
+
+const treeTileKey = ck => { const [cx, cy] = ck.split(',').map(Number); return Math.floor(cx / 3) + ',' + Math.floor(cy / 3); };
+function disposeTreeChunk(ck) {
+  if (!STREAM.treeChunks.has(ck)) return;
+  STREAM.treeChunks.delete(ck);
+  STREAM.treeTilesDirty.add(treeTileKey(ck));
+}
+function clearTreeTiles() {
+  if (treeGroup) disposeThreeGroupGeometries(treeGroup);
+  STREAM.treeChunks.clear();
+  STREAM.treeTiles.clear();
+  STREAM.treeTilesDirty.clear();
+}
+// (Re)build one tree tile's instanced meshes from its chunks' tree positions
+function rebuildTreeTile(tk) {
+  const old = STREAM.treeTiles.get(tk);
+  if (old) { treeGroup.remove(old); disposeThreeGroupGeometries(old); STREAM.treeTiles.delete(tk); }
+  const [tx, ty] = tk.split(',').map(Number);
+  const spots = { pine: [], oak: [], poplar: [], maple: [], shrub: [] };
+  let n = 0;
+  for (let cx = tx * 3; cx < tx * 3 + 3; cx++) for (let cy = ty * 3; cy < ty * 3 + 3; cy++) {
+    const t = STREAM.treeChunks.get(cx + ',' + cy);
+    if (!t) continue;
+    for (const sp of t.spots) { spots[sp.kind].push(sp); n++; }
+  }
+  if (!n) return;
+  const grp = new THREE.Group();
+  const K = getTreeKit();
+  const dummy = new THREE.Object3D();
+  const col = new THREE.Color();
+  const addSpecies = (list, trunkGeo, leafGeo, palette, rotStep) => {
+    if (!list.length) return;
+    const leaf = new THREE.InstancedMesh(leafGeo, K.leafMat, list.length);
+    const trunk = trunkGeo ? new THREE.InstancedMesh(trunkGeo, K.trunkMat, list.length) : null;
+    leaf.castShadow = true; leaf.receiveShadow = true;
+    leaf.userData.sharedGeo = true;
+    if (trunk) { trunk.castShadow = true; trunk.userData.sharedGeo = true; }
+    list.forEach((sp, i) => {
+      dummy.position.set(sp.x, 0, sp.z);
+      dummy.rotation.set(0, (treeHash(sp.lng * 1e5, sp.lat * 1e5) * 37 * rotStep) % (Math.PI * 2), 0);
+      dummy.scale.set(sp.sc, sp.sc * (0.9 + treeHash(sp.lat * 1e5, sp.sc) * 0.25), sp.sc);
+      dummy.updateMatrix();
+      leaf.setMatrixAt(i, dummy.matrix);
+      if (trunk) trunk.setMatrixAt(i, dummy.matrix);
+      const pick = palette[Math.floor(treeHash(sp.lng * 9e3, sp.lat * 9e3) * palette.length)];
+      col.setHex(pick).multiplyScalar(0.92 + treeHash(sp.lat * 7e3, sp.lng * 5e3) * 0.16);
+      leaf.setColorAt(i, col);
+    });
+    if (leaf.instanceColor) leaf.instanceColor.needsUpdate = true;
+    leaf.frustumCulled = true;
+    grp.add(leaf);
+    if (trunk) { trunk.frustumCulled = true; grp.add(trunk); }
+  };
+  addSpecies(spots.pine, K.pineTrunk, K.pineLeaf, TREE_GREENS.pine, 1.1);
+  addSpecies(spots.oak, K.oakTrunk, K.oakLeaf, TREE_GREENS.oak, 2.13);
+  addSpecies(spots.poplar, K.poplarTrunk, K.poplarLeaf, TREE_GREENS.poplar, 0.7);
+  addSpecies(spots.maple, K.mapleTrunk, K.mapleLeaf, TREE_GREENS.maple, 1.7);
+  addSpecies(spots.shrub, null, K.shrub, TREE_GREENS.shrub, 2.9);
+  treeGroup.add(grp);
+  STREAM.treeTiles.set(tk, grp);
+}
+
+// Drop every built chunk (after a big jump, a settings change that alters the look, or leaving a metro)
+function resetCityStream() {
+  if (buildingMeshGroup) disposeThreeGroupGeometries(buildingMeshGroup);
+  buildingChunkCache.clear();
+  clearTreeTiles();
+  STREAM.queue = [];
+  STREAM.view = null;
+  requestCityStream();
+}
+
+// Kept under its old name: callers ask for "rebuild what's in view", which now means "re-plan and stream"
 function rebuildVisibleThreeBuildingsAndRoads() {
   if (!map || map.getZoom() < 13.8 || !buildingMeshGroup) return;
+  planCityStream();
+}
+
+// Vector features, processed once per map tile and reused on every later plan (reading a feature's shape is
+// the expensive part, so each tile pays it only once). Returns [{ z, items }] for the tiles currently drawn.
+const TILE_FEATS = new Map();
+// canonical z/x/y of the street tiles that are loaded and drawn right now (null if MapLibre hides that)
+function drawnVectorTiles() {
+  try {
+    const sc = map.style.sourceCaches?.openmaptiles || map.style.tileManagers?.openmaptiles;
+    if (!sc || !sc.getRenderableIds) return null;
+    const out = new Set();
+    for (const id of sc.getRenderableIds()) {
+      const t = sc.getTileByID(id);
+      if (t && t.state === 'loaded') out.add(t.tileID.canonical.z + '/' + t.tileID.canonical.x + '/' + t.tileID.canonical.y);
+    }
+    return out;
+  } catch { return null; }
+}
+function tileFeatures(sourceLayer, filter, process, deadline, tag = sourceLayer) {
+  const feats = map.querySourceFeatures('openmaptiles', filter ? { sourceLayer, filter } : { sourceLayer });
+  const groups = new Map();
+  for (const f of feats) {
+    const t = f.tile || { z: f._z, x: f._x, y: f._y }; // MapLibre v5: f.tile, older builds: f._z/_x/_y
+    const k = tag + '|' + (t.z ?? 'x') + '/' + (t.x ?? 0) + '/' + (t.y ?? 0);
+    let g = groups.get(k);
+    if (!g) groups.set(k, (g = []));
+    g.push(f);
+  }
+  // drawn tiles with nothing of this kind still get a (empty) record, so "no water here" is known, not just unknown
+  const drawn = drawnVectorTiles();
+  if (drawn) for (const tk of drawn) { const k = tag + '|' + tk; if (!groups.has(k)) groups.set(k, []); }
+  const out = [];
+  let complete = true;
+  for (const [k, fs] of groups) {
+    let rec = TILE_FEATS.get(k);
+    if (!rec || rec.n !== fs.length) {
+      if (performance.now() > deadline) { complete = false; continue; } // finish the rest on the next frames
+      const [tz, tx, ty] = k.split('|')[1].split('/').map(Number);
+      rec = { n: fs.length, z: tz || 0, x: tx, y: ty, items: fs.length ? process(fs) : [] };
+      TILE_FEATS.set(k, rec);
+    }
+    rec.usedAt = performance.now();
+    out.push(rec);
+  }
+  if (TILE_FEATS.size > 600) {
+    const old = [...TILE_FEATS.entries()].sort((a, b) => (a[1].usedAt || 0) - (b[1].usedAt || 0));
+    for (let i = 0; i < old.length - 450; i++) TILE_FEATS.delete(old[i][0]);
+  }
+  out.complete = complete;
+  return out;
+}
+function processBuildingTile(fs) {
+  const items = [];
+  for (const f of fs) {
+    const props = f.properties;
+    for (const ring of featRings(f.geometry)) {
+      if (!ring || ring.length < 3) continue;
+      let sx = 0, sy = 0;
+      for (const p of ring) { sx += p[0]; sy += p[1]; }
+      const cLng = sx / ring.length, cLat = sy / ring.length;
+      items.push({ f: { properties: props }, id: f.id, ring, cLng, cLat, cx: Math.floor(cLng / CHUNK_DEG), cy: Math.floor(cLat / CHUNK_DEG) });
+    }
+  }
+  return items;
+}
+const featRings = g => !g ? [] : g.type === 'Polygon' ? [g.coordinates[0]] : g.type === 'MultiPolygon' ? g.coordinates.map(p => p[0]) : [];
+
+function planCityStream() {
+  STREAM.dirty = false;
+  STREAM.lastPlanAt = performance.now();
   const center = map.getCenter();
   const z = map.getZoom();
   window._lastStreamPos = { lng: center.lng, lat: center.lat };
+  STREAM.view = { lng: center.lng, lat: center.lat, bearing: map.getBearing(), pitch: map.getPitch(), zoom: z };
 
-  // Only reset local coordinate origin when jumping to a distant metro (>12 km away) — ZERO flashing while panning!
+  // Only reset the local coordinate origin when jumping to a distant metro (>12 km away), so panning never flashes
   if (haversineMeters([center.lng, center.lat], [threeAnchor.lng, threeAnchor.lat]) > 12000) {
     threeAnchor = { lng: center.lng, lat: center.lat };
     disposeThreeGroupGeometries(buildingMeshGroup);
     buildingChunkCache.clear();
     if (streetPropsGroup) disposeThreeGroupGeometries(streetPropsGroup);
-    disposeThreeGroupGeometries(treeGroup);
+    clearTreeTiles();
     while (landmarkGroup.children.length) landmarkGroup.remove(landmarkGroup.children[0]);
     builtLandmarkIds.clear();
   }
 
-  // Always populate nearby real-life 3D Landmarks within 4.5km (shown seamlessly starting at z >= 14.78)
+  // Real-life 3D landmarks within 4.5 km
   for (const lm of WORLD_LANDMARKS) {
     if (builtLandmarkIds.has(lm.id)) continue;
     if (haversineMeters([center.lng, center.lat], [lm.lng, lm.lat]) < 4500) {
@@ -3509,114 +3847,345 @@ function rebuildVisibleThreeBuildingsAndRoads() {
       landmarkGroup.add(lmMesh);
     }
   }
+  if (z < 14.78) { STREAM.queue = []; return; }
 
-  rebuildPlotGridOverlay();
-  if (z < 14.78) return;
+  const deadline = performance.now() + 7;
+  const bTiles = tileFeatures('building', null, processBuildingTile, deadline);
+  if (!bTiles.complete) STREAM.dirty = true;
+  const b = map.getBounds();
+  // Render distance follows the Detail distance setting (Low ~2.3 km ... Ultra ~3.5 km in every direction)
+  const rs = 0.75 + 0.5 * Math.min(1.5, Math.max(0.5, Number(S.settings.detailDist) || 1));
+  const rLng = 0.028 * rs, rLat = 0.021 * rs;
+  const minCx = Math.floor(Math.max(b.getWest(), center.lng - rLng) / CHUNK_DEG);
+  const maxCx = Math.floor(Math.min(b.getEast(), center.lng + rLng) / CHUNK_DEG);
+  const minCy = Math.floor(Math.max(b.getSouth(), center.lat - rLat) / CHUNK_DEG);
+  const maxCy = Math.floor(Math.min(b.getNorth(), center.lat + rLat) / CHUNK_DEG);
+  STREAM.range = { minCx, maxCx, minCy, maxCy };
 
-  const qLayers = ['building-footprint', 'building'].filter(id => map.getLayer(id));
-  if (qLayers.length > 0) {
-    const rawFeats = map.queryRenderedFeatures({ layers: qLayers });
-    window._lastBldgFeats = rawFeats; // trees use these to stay out of buildings
-    const b = map.getBounds();
-    // Render distance follows the Detail distance setting (Low ~2.3 km ... Ultra ~3.5 km in every direction)
-    const rs = 0.75 + 0.5 * Math.min(1.5, Math.max(0.5, Number(S.settings.detailDist) || 1));
-    const rLng = 0.028 * rs, rLat = 0.021 * rs;
-    const minCx = Math.floor(Math.max(b.getWest(), center.lng - rLng) / CHUNK_DEG);
-    const maxCx = Math.floor(Math.min(b.getEast(), center.lng + rLng) / CHUNK_DEG);
-    const minCy = Math.floor(Math.max(b.getSouth(), center.lat - rLat) / CHUNK_DEG);
-    const maxCy = Math.floor(Math.min(b.getNorth(), center.lat + rLat) / CHUNK_DEG);
-    const cosLat = Math.cos(center.lat * Math.PI / 180);
-    // Chunks beyond ~1.1 km are built light (no storefronts, roof clutter or yards) and upgraded when you get close
-    const lodFor = (cell, hyst = 0) => Math.hypot(((cell.cx + 0.5) * CHUNK_DEG - center.lng) * cosLat, (cell.cy + 0.5) * CHUNK_DEG - center.lat) > 0.0105 + hyst ? 1 : 0;
-
-    const cellBuckets = new Map();
-    for (const f of rawFeats) {
-      const geom = f.geometry;
-      if (!geom || (geom.type !== 'Polygon' && geom.type !== 'MultiPolygon')) continue;
-      const rings = geom.type === 'Polygon' ? [geom.coordinates[0]] : geom.coordinates.map(poly => poly[0]);
-      for (const ring of rings) {
-        if (!ring || ring.length < 3) continue;
-        const cLng = ring.reduce((a, p) => a + p[0], 0) / ring.length;
-        const cLat = ring.reduce((a, p) => a + p[1], 0) / ring.length;
-        const cx = Math.floor(cLng / CHUNK_DEG), cy = Math.floor(cLat / CHUNK_DEG);
-        if (cx < minCx || cx > maxCx || cy < minCy || cy > maxCy) continue;
-        const ck = `${cx},${cy}`;
-        if (!cellBuckets.has(ck)) cellBuckets.set(ck, { cx, cy, entries: [] });
-        cellBuckets.get(ck).entries.push({ f, ring, cLng, cLat });
-      }
-    }
-
-    // Sort visible chunks closest-to-camera first and build up to 10 per pass (zero frame drops, full viewport!)
-    const camCx = center.lng / CHUNK_DEG, camCy = center.lat / CHUNK_DEG;
-    const needed = [...cellBuckets.entries()].sort((a, b) => {
-      const da = (a[1].cx + 0.5 - camCx) ** 2 + (a[1].cy + 0.5 - camCy) ** 2;
-      const db = (b[1].cx + 0.5 - camCx) ** 2 + (b[1].cy + 0.5 - camCy) ** 2;
-      return da - db;
-    });
-
-    let builtThisPass = 0, pendingMore = false;
-    for (const [ck, cell] of needed) {
-      const existing = buildingChunkCache.get(ck);
-      const wantLod = lodFor(cell, existing && existing.lod === 0 ? 0.002 : 0);
-      if (!existing || existing.featCount < cell.entries.length * 0.72 || (existing.lod === 1 && wantLod === 0)) {
-        if (builtThisPass >= 10) { pendingMore = true; break; }
-        if (existing) {
-          buildingMeshGroup.remove(existing.group);
-          disposeThreeGroupGeometries(existing.group);
-          buildingChunkCache.delete(ck);
-        }
-        const chunk = buildBuildingChunk(ck, cell.cx, cell.cy, cell.entries, wantLod);
-        buildingMeshGroup.add(chunk.group);
-        buildingChunkCache.set(ck, chunk);
-        builtThisPass++;
-      } else {
-        existing.builtAt = performance.now();
-      }
-    }
-
-    // Show every cached chunk inside current viewport; hide distant offscreen chunks; LRU trim only > MAX_CACHED_CHUNKS
-    for (const [ck, ch] of buildingChunkCache.entries()) {
-      const inView = ch.cx >= minCx - 1 && ch.cx <= maxCx + 1 && ch.cy >= minCy - 1 && ch.cy <= maxCy + 1;
-      ch.group.visible = inView;
-    }
-    if (buildingChunkCache.size > MAX_CACHED_CHUNKS) {
-      const sortedOld = [...buildingChunkCache.entries()].filter(([, ch]) => !ch.group.visible).sort((a, b) => a[1].builtAt - b[1].builtAt);
-      while (buildingChunkCache.size > MAX_CACHED_CHUNKS && sortedOld.length > 0) {
-        const [oldK, oldCh] = sortedOld.shift();
-        buildingMeshGroup.remove(oldCh.group);
-        disposeThreeGroupGeometries(oldCh.group);
-        buildingChunkCache.delete(oldK);
-      }
-    }
-
-    if (pendingMore && !lastChunkStreamTimer) {
-      lastChunkStreamTimer = setTimeout(() => { lastChunkStreamTimer = null; rebuildVisibleThreeBuildingsAndRoads(); }, 65);
+  // Bucket by chunk. Where a coarse and a detailed tile overlap (while tiles load) keep only the detailed one.
+  const cells = new Map();
+  for (const t of bTiles) {
+    for (const e of t.items) {
+      if (e.cx < minCx || e.cx > maxCx || e.cy < minCy || e.cy > maxCy) continue;
+      const ck = e.cx + ',' + e.cy;
+      let cell = cells.get(ck);
+      if (!cell) cells.set(ck, (cell = { cx: e.cx, cy: e.cy, z: t.z, entries: [] }));
+      if (t.z > cell.z) { cell.z = t.z; cell.entries = []; }
+      if (t.z === cell.z) cell.entries.push(e);
     }
   }
+  STREAM.cells = cells;
 
-  // Extract real OSM road polylines across view for traffic & street props
-  const roadFeats = map.queryRenderedFeatures({ layers: ['road_minor', 'road_secondary_tertiary', 'road_trunk_primary', 'road_motorway'] });
-  const paths = [];
-  for (const rf of roadFeats) {
-    if (paths.length > 200) break;
-    const coords = rf.geometry?.type === 'LineString' ? rf.geometry.coordinates : (rf.geometry?.type === 'MultiLineString' ? rf.geometry.coordinates[0] : null);
-    if (coords && coords.length >= 2) {
-      const cumM = [0];
-      let totalM = 0;
-      for (let i = 1; i < coords.length; i++) {
-        totalM += haversineMeters(coords[i - 1], coords[i]);
-        cumM.push(totalM);
-      }
-      if (totalM >= 25) paths.push({ coords, cumM, totalM });
+  // Show every cached chunk inside the view; hide off-screen ones; trim the oldest hidden ones past the cache limit
+  for (const ch of buildingChunkCache.values()) {
+    ch.group.visible = ch.cx >= minCx - 1 && ch.cx <= maxCx + 1 && ch.cy >= minCy - 1 && ch.cy <= maxCy + 1;
+  }
+  if (buildingChunkCache.size > MAX_CACHED_CHUNKS) {
+    const old = [...buildingChunkCache.entries()].filter(([, ch]) => !ch.group.visible).sort((a, b2) => a[1].builtAt - b2[1].builtAt);
+    while (buildingChunkCache.size > MAX_CACHED_CHUNKS && old.length) {
+      const [k, ch] = old.shift();
+      buildingMeshGroup.remove(ch.group);
+      disposeThreeGroupGeometries(ch.group);
+      buildingChunkCache.delete(k);
+      disposeTreeChunk(k);
     }
   }
-  if (paths.length > 0) {
-    roadPathCache = paths;
-    if (streetCars.length === 0) spawnCarsOnRealRoads();
-    rebuildStreetInfrastructureInView();
+  const treeR = cityTreeRadius();
+  const cosLat = Math.cos(center.lat * Math.PI / 180);
+  const distDeg = (cx, cy) => Math.hypot(((cx + 0.5) * CHUNK_DEG - center.lng) * cosLat, (cy + 0.5) * CHUNK_DEG - center.lat);
+  for (const k of [...STREAM.treeChunks.keys()]) {
+    const [cx, cy] = k.split(',').map(Number);
+    if (distDeg(cx, cy) > treeR * 1.35) disposeTreeChunk(k);
   }
-  rebuild3DTreesInView();
+
+  // Queue: roads + tree areas first (cheap queries), then every chunk closest-first
+  const order = [...cells.keys()].sort((a, b2) => {
+    const A = cells.get(a), B = cells.get(b2);
+    return distDeg(A.cx, A.cy) - distDeg(B.cx, B.cy);
+  });
+  STREAM.queue = [{ kind: 'roads' }, { kind: 'treePolys' }, ...order.map(ck => ({ kind: 'chunk', ck }))];
 }
+
+function cityTreeRadius() {
+  const dd = Math.min(1.5, Math.max(0.5, Number(S.settings.detailDist) || 1));
+  return 0.017 * (0.75 + 0.5 * dd); // ~1.7-2.6 km
+}
+
+// Run queued jobs until this frame's time budget is used up
+function cityStreamTick() {
+  if (!map || !buildingMeshGroup || S.ui.insideBuildingId) return;
+  const z = map.getZoom();
+  if (z < 13.8) return;
+  const now = performance.now();
+  if ((STREAM.dirty || (z >= 14.78 && cityViewChanged())) && now - STREAM.lastPlanAt > (map.isMoving() ? 160 : 60)) {
+    planCityStream();
+  }
+  if (!STREAM.queue.length && !STREAM.treeTilesDirty.size) return;
+  const budget = map.isMoving() ? 4 : 10;
+  const t0 = performance.now();
+  while (STREAM.queue.length && performance.now() - t0 < budget) runCityStreamJob(STREAM.queue.shift());
+  // Re-assemble changed tree tiles in batches (not after every single chunk)
+  if (STREAM.treeTilesDirty.size && (!STREAM.queue.length || now - STREAM.lastTreeFlush > 250)) {
+    STREAM.lastTreeFlush = now;
+    for (const tk of [...STREAM.treeTilesDirty]) {
+      STREAM.treeTilesDirty.delete(tk);
+      rebuildTreeTile(tk);
+      if (performance.now() - t0 > budget + 4) break;
+    }
+  }
+}
+
+function runCityStreamJob(job) {
+  if (job.kind === 'roads') return streamRoadsJob();
+  if (job.kind === 'treePolys') return streamTreePolysJob();
+  if (job.kind !== 'chunk') return;
+  const cell = STREAM.cells.get(job.ck);
+  if (!cell) return;
+  const center = map.getCenter();
+  const cosLat = Math.cos(center.lat * Math.PI / 180);
+  const d = Math.hypot(((cell.cx + 0.5) * CHUNK_DEG - center.lng) * cosLat, (cell.cy + 0.5) * CHUNK_DEG - center.lat);
+  // Buildings: chunks beyond ~1.1 km are built light (no storefronts, roof clutter or yards) and upgraded when you get close
+  const existing = buildingChunkCache.get(job.ck);
+  const wantLod = d > 0.0105 + (existing && existing.lod === 0 ? 0.002 : 0) ? 1 : 0;
+  if (!existing || existing.featCount < cell.entries.length * 0.72 || (existing.lod === 1 && wantLod === 0)) {
+    if (existing) {
+      buildingMeshGroup.remove(existing.group);
+      disposeThreeGroupGeometries(existing.group);
+      buildingChunkCache.delete(job.ck);
+    }
+    const chunk = buildBuildingChunk(job.ck, cell.cx, cell.cy, cell.entries, wantLod);
+    chunk.group.traverse(o => { if (o.isInstancedMesh) o.frustumCulled = true; });
+    buildingMeshGroup.add(chunk.group);
+    buildingChunkCache.set(job.ck, chunk);
+  } else {
+    existing.builtAt = performance.now();
+    existing.group.visible = true;
+  }
+  // Trees for this chunk
+  if (d <= cityTreeRadius()) buildTreeChunk(job.ck, cell.cx, cell.cy, d > 0.0105 ? 1 : 0);
+}
+
+// Real OSM streets: traffic paths, street furniture and the street-tree rows
+function streamRoadsJob() {
+  const rTiles = tileFeatures('transportation',
+    ['all', ['in', ['get', 'class'], ['literal', ['minor', 'tertiary', 'secondary', 'primary', 'trunk', 'motorway']]], ['!=', ['get', 'brunnel'], 'tunnel']],
+    fs => {
+      const items = [];
+      for (const rf of fs) {
+        const g = rf.geometry;
+        const lines = g?.type === 'LineString' ? [g.coordinates] : g?.type === 'MultiLineString' ? g.coordinates : [];
+        for (const coords of lines) {
+          if (!coords || coords.length < 2) continue;
+          const cumM = [0];
+          let totalM = 0;
+          for (let i = 1; i < coords.length; i++) { totalM += haversineMeters(coords[i - 1], coords[i]); cumM.push(totalM); }
+          if (totalM >= 25) items.push({ coords, cumM, totalM, mx: coords[coords.length >> 1][0], my: coords[coords.length >> 1][1] });
+        }
+      }
+      return items;
+    }, performance.now() + 6);
+  if (!rTiles.complete) STREAM.dirty = true;
+  // nearest streets first, so cars, crossings and street trees fill the area you're looking at
+  const c0 = map.getCenter();
+  const all = [];
+  for (const t of rTiles) for (const it of t.items) all.push(it);
+  all.sort((a, b2) => Math.hypot(a.mx - c0.lng, a.my - c0.lat) - Math.hypot(b2.mx - c0.lng, b2.my - c0.lat));
+  const paths = all.slice(0, 220);
+  if (!paths.length) return;
+  const sig = paths.length + ':' + Math.round(paths[0].coords[0][0] * 1e4);
+  roadPathCache = paths;
+  if (streetCars.length === 0) spawnCarsOnRealRoads();
+  if (sig !== STREAM.roadSig) {
+    STREAM.roadSig = sig;
+    rebuildStreetInfrastructureInView();
+    streetPropsGroup.traverse(o => { if (o.isInstancedMesh) o.frustumCulled = true; });
+  }
+  // Street trees: lined up along both sides of real streets, binned by chunk
+  const dd = Math.min(1.5, Math.max(0.5, Number(S.settings.detailDist) || 1));
+  const center = map.getCenter();
+  const cosLat = Math.cos(center.lat * Math.PI / 180);
+  const mPerDegLat = 111320, mPerDegLng = 111320 * cosLat;
+  const spots = new Map();
+  const streetBudget = Math.round(1400 * dd);
+  let count = 0;
+  const off = 9.5;
+  for (let i = 0; i < paths.length && count < streetBudget; i++) {
+    const { coords, cumM, totalM } = paths[i];
+    if (totalM < 40) continue;
+    const every = 15 + (i % 3) * 3;
+    let seg = 0;
+    for (let s = 8; s < totalM - 6 && count < streetBudget; s += every) {
+      while (seg < cumM.length - 2 && cumM[seg + 1] < s) seg++;
+      const a = coords[seg], b2 = coords[seg + 1];
+      const segLen = (cumM[seg + 1] - cumM[seg]) || 1;
+      const t = (s - cumM[seg]) / segLen;
+      const lng = a[0] + (b2[0] - a[0]) * t, lat = a[1] + (b2[1] - a[1]) * t;
+      const dxm = (b2[0] - a[0]) * mPerDegLng, dym = (b2[1] - a[1]) * mPerDegLat, L = Math.hypot(dxm, dym) || 1;
+      for (const side of [-1, 1]) {
+        const tl = lng + (-dym / L) * off * side / mPerDegLng, tt = lat + (dxm / L) * off * side / mPerDegLat;
+        if (treeHash(tl * 2e4, tt * 2e4) < 0.18) continue; // natural gaps
+        const ck = `${Math.floor(tl / CHUNK_DEG)},${Math.floor(tt / CHUNK_DEG)}`;
+        if (!spots.has(ck)) spots.set(ck, []);
+        spots.get(ck).push({ lng: tl, lat: tt, sc: 1.0 + treeHash(tl, tt) * 0.35, kind: treeHash(tt * 5e4, tl * 5e4) < 0.7 ? 'maple' : 'oak' });
+        count++;
+      }
+    }
+  }
+  STREAM.streetTreeSpots = spots;
+}
+
+// Parks, woods, lawns and cemeteries in view (trees are grown per chunk from these)
+function streamTreePolysJob() {
+  const deadline = performance.now() + 6;
+  const toPolys = kindOf => fs => {
+    const items = [];
+    for (const f of fs) {
+      const kind = kindOf(f.properties || {});
+      if (!kind) continue;
+      for (const ring of featRings(f.geometry)) {
+        if (!ring || ring.length < 3) continue;
+        let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+        for (const p of ring) { if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0]; if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1]; }
+        items.push({ ring, x0, x1, y0, y1, kind });
+      }
+    }
+    return items;
+  };
+  const sets = [
+    // OSM parks & gardens arrive as grass with a park-like subclass: give them park density
+    tileFeatures('landcover', ['in', ['get', 'class'], ['literal', ['wood', 'grass']]], toPolys(pr =>
+      pr.class === 'wood' ? 'landcover_wood' : /park|garden|village_green|recreation|playground|cemetery|zoo/.test(String(pr.subclass || '')) ? 'park' : 'landcover_grass'), deadline),
+    tileFeatures('park', null, toPolys(() => 'park'), deadline),
+    tileFeatures('landuse', ['==', ['get', 'class'], 'cemetery'], toPolys(() => 'landuse_cemetery'), deadline)
+  ];
+  const polys = [];
+  for (const set of sets) {
+    if (!set.complete) STREAM.dirty = true;
+    for (const t of set) for (const it of t.items) { it.z = t.z; polys.push(it); }
+  }
+  STREAM.treePolys = polys;
+}
+
+// Grow one chunk's trees: parks/woods/lawns with natural clumps and open meadows, plus street-tree rows.
+// Rebuilt only when that chunk's source data changed (more tiles arrived) or it moved between near/far detail.
+function buildTreeChunk(ck, cx, cy, lod) {
+  if (!S.layers.trees || S.settings.trees === false) return;
+  const x0c = cx * CHUNK_DEG, x1c = x0c + CHUNK_DEG, y0c = cy * CHUNK_DEG, y1c = y0c + CHUNK_DEG;
+  let polys = STREAM.treePolys.filter(P => P.x1 > x0c && P.x0 < x1c && P.y1 > y0c && P.y0 < y1c);
+  const zTop = polys.reduce((m, P) => Math.max(m, P.z || 0), 0);
+  polys = polys.filter(P => (P.z || 0) === zTop);
+  const street = STREAM.streetTreeSpots.get(ck) || [];
+  const sig = polys.length * 1000 + street.length;
+  const prev = STREAM.treeChunks.get(ck);
+  if (prev && prev.lod === lod && prev.sig >= sig * 0.8) return;
+
+  const dd = Math.min(1.5, Math.max(0.5, Number(S.settings.detailDist) || 1));
+  const latMid = (y0c + y1c) / 2;
+  const mPerDegLat = 111320, mPerDegLng = 111320 * Math.cos(latMid * Math.PI / 180);
+
+  // Coarse 6 m occupancy grid of building footprints (this chunk and its neighbours) so trees never grow through buildings
+  const occ = new Set();
+  const OC = 6;
+  for (let gx = cx - 1; gx <= cx + 1; gx++) for (let gy = cy - 1; gy <= cy + 1; gy++) {
+    const cell = STREAM.cells.get(`${gx},${gy}`);
+    if (!cell) continue;
+    for (const { ring } of cell.entries) {
+      let bx0 = Infinity, bx1 = -Infinity, by0 = Infinity, by1 = -Infinity;
+      for (const p of ring) { if (p[0] < bx0) bx0 = p[0]; if (p[0] > bx1) bx1 = p[0]; if (p[1] < by0) by0 = p[1]; if (p[1] > by1) by1 = p[1]; }
+      if (bx1 < x0c - 0.0004 || bx0 > x1c + 0.0004 || by1 < y0c - 0.0004 || by0 > y1c + 0.0004) continue;
+      const ix0 = Math.floor(bx0 * mPerDegLng / OC), ix1 = Math.floor(bx1 * mPerDegLng / OC);
+      const iy0 = Math.floor(by0 * mPerDegLat / OC), iy1 = Math.floor(by1 * mPerDegLat / OC);
+      if ((ix1 - ix0) * (iy1 - iy0) > 900) continue; // giant footprints are usually stadiums/landmarks
+      for (let ix = ix0; ix <= ix1; ix++) for (let iy = iy0; iy <= iy1; iy++) occ.add(ix + ',' + iy);
+    }
+  }
+  const blocked = (lng, lat) => occ.has(Math.floor(lng * mPerDegLng / OC) + ',' + Math.floor(lat * mPerDegLat / OC));
+
+  const cand = [];
+  for (const P of polys) {
+    const isWood = P.kind === 'landcover_wood';
+    const isGrass = P.kind === 'landcover_grass';
+    const spacing = (isWood ? 10 : isGrass ? 24 : 12.5) / Math.sqrt(Math.min(1.2, dd + 0.2));
+    const stLat = spacing / mPerDegLat, stLng = spacing / mPerDegLng;
+    // grid anchored to the world (not the polygon) so neighbouring chunks line up seamlessly
+    const gx0 = Math.max(P.x0, x0c), gx1 = Math.min(P.x1, x1c), gy0 = Math.max(P.y0, y0c), gy1 = Math.min(P.y1, y1c);
+    for (let y = (Math.floor(gy0 / stLat) + 0.5) * stLat; y < gy1; y += stLat) {
+      for (let x = (Math.floor(gx0 / stLng) + 0.5) * stLng; x < gx1; x += stLng) {
+        const hx = treeHash(x * 1e4, y * 1e4), hy = treeHash(y * 1e4 + 7.3, x * 1e4 - 3.1);
+        const jx = x + (hx - 0.5) * stLng * 0.9, jy = y + (hy - 0.5) * stLat * 0.9;
+        if (jx < x0c || jx >= x1c || jy < y0c || jy >= y1c) continue;
+        // low-frequency clump noise (in meters) leaves open lawns between groves in parks
+        const mx = jx * mPerDegLng / 55, my = jy * mPerDegLat / 55;
+        const clump = Math.sin(mx) * Math.cos(my * 1.3) + Math.sin(mx * 0.47 + my * 0.71) * 0.8;
+        if (!isWood && clump < (isGrass ? 0.55 : -0.3)) continue;
+        if (!pointInRing(jx, jy, P.ring) || blocked(jx, jy)) continue;
+        const r = treeHash(jx * 3e4, jy * 3e4);
+        const sc = 1.25 + r * 0.75; // mature park trees: 10-18 m tall
+        let kind;
+        if (isWood) kind = r < 0.38 ? 'pine' : r < 0.82 ? 'oak' : r < 0.9 ? 'poplar' : 'shrub';
+        else kind = r < 0.12 ? 'pine' : r < 0.5 ? 'oak' : r < 0.7 ? 'maple' : r < 0.8 ? 'poplar' : 'shrub';
+        if (!isWood && clump < 0.05 && r > 0.35) kind = 'shrub'; // shrubs hug the edges of groves
+        if (lod === 1 && kind === 'shrub') continue;            // far away, shrubs are invisible
+        cand.push({ kind, lng: jx, lat: jy, sc });
+      }
+    }
+  }
+  // Very dense woods: thin evenly (never cut off in rows) down to this chunk's budget
+  const cap = Math.round((lod === 0 ? 650 : 260) * dd);
+  let keep = cand;
+  if (cand.length > cap) {
+    const p = cap / cand.length;
+    keep = cand.filter(t => treeHash(t.lng * 7e4, t.lat * 7e4) < p);
+  }
+  for (const t of street) if (!blocked(t.lng, t.lat)) keep.push(t);
+
+  for (const t of keep) { const m = lngLatToMeters(t.lng, t.lat); t.x = m.x; t.z = m.z; }
+  STREAM.treeChunks.set(ck, { spots: keep, sig, lod });
+  STREAM.treeTilesDirty.add(treeTileKey(ck));
+}
+
+// Kept under its old name for the settings/layer toggles: regrow every tree chunk in view
+function rebuild3DTreesInView() {
+  if (!treeGroup) return;
+  clearTreeTiles();
+  requestCityStream();
+}
+
+// three r149 culls an InstancedMesh by its single base shape at the mesh origin. Cull by where the
+// instances really are instead, so off-screen trees, rooftop units and street props are skipped
+// (in both the main and the shadow pass) instead of always being drawn.
+(function patchInstancedCulling() {
+  const F = THREE.Frustum.prototype, orig = F.intersectsObject;
+  const sph = new THREE.Sphere(), box = new THREE.Box3(), v = new THREE.Vector3();
+  F.intersectsObject = function (o) {
+    if (!o.isInstancedMesh) return orig.call(this, o);
+    const ver = o.instanceMatrix.version * 100000 + o.count;
+    if (o._bsVer !== ver) {
+      const g = o.geometry;
+      if (!g.boundingSphere) g.computeBoundingSphere();
+      const a = o.instanceMatrix.array;
+      box.makeEmpty();
+      let maxS = 0;
+      for (let i = 0; i < o.count; i++) {
+        const k = i * 16;
+        box.expandByPoint(v.set(a[k + 12], a[k + 13], a[k + 14]));
+        const s = Math.max(a[k] * a[k] + a[k + 1] * a[k + 1] + a[k + 2] * a[k + 2],
+          a[k + 4] * a[k + 4] + a[k + 5] * a[k + 5] + a[k + 6] * a[k + 6],
+          a[k + 8] * a[k + 8] + a[k + 9] * a[k + 9] + a[k + 10] * a[k + 10]);
+        if (s > maxS) maxS = s;
+      }
+      o._bs = o._bs || new THREE.Sphere();
+      if (box.isEmpty()) o._bs.set(v.set(0, 0, 0), 0);
+      else {
+        box.getBoundingSphere(o._bs);
+        o._bs.radius += (g.boundingSphere.radius + g.boundingSphere.center.length()) * Math.sqrt(maxS);
+      }
+      o._bsVer = ver;
+    }
+    sph.copy(o._bs).applyMatrix4(o.matrixWorld);
+    return this.intersectsSphere(sph);
+  };
+})();
 
 function rebuildStreetInfrastructureInView() {
   if (!streetPropsGroup || !map || map.getZoom() < 14.78 || roadPathCache.length === 0) return;
@@ -3893,154 +4462,6 @@ const TREE_GREENS = {
   shrub: [0x557d2e, 0x628a33, 0x6e9035, 0x4d7229]
 };
 const treeHash = (x, y) => { const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return s - Math.floor(s); };
-
-function rebuild3DTreesInView() {
-  if (!treeGroup || !map || map.getZoom() < 14.78) return;
-  while (treeGroup.children.length) { const o = treeGroup.children[0]; treeGroup.remove(o); if (o.isInstancedMesh) o.dispose(); }
-  if (!S.layers.trees || S.settings.trees === false) return;
-
-  const dd = Math.min(1.5, Math.max(0.5, Number(S.settings.detailDist) || 1));
-  const BUDGET = Math.round(4200 * dd);
-  const center = map.getCenter();
-  const cosLat = Math.cos(center.lat * Math.PI / 180);
-  const R = 0.017 * (0.75 + 0.5 * dd); // ~1.7-2.6 km
-  const mPerDegLat = 111320, mPerDegLng = 111320 * cosLat;
-
-  // Coarse 6 m occupancy grid of building footprints so trees never grow through buildings
-  const occ = new Set();
-  const OC = 6;
-  for (const f of (window._lastBldgFeats || [])) {
-    const g = f.geometry;
-    if (!g) continue;
-    const rings = g.type === 'Polygon' ? [g.coordinates[0]] : g.type === 'MultiPolygon' ? g.coordinates.map(p => p[0]) : [];
-    for (const ring of rings) {
-      if (!ring || ring.length < 3) continue;
-      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-      for (const p of ring) { if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0]; if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1]; }
-      if (Math.abs(x0 - center.lng) > R * 1.2 || Math.abs(y0 - center.lat) > R * 1.2) continue;
-      const gx0 = Math.floor(x0 * mPerDegLng / OC), gx1 = Math.floor(x1 * mPerDegLng / OC);
-      const gy0 = Math.floor(y0 * mPerDegLat / OC), gy1 = Math.floor(y1 * mPerDegLat / OC);
-      if ((gx1 - gx0) * (gy1 - gy0) > 900) continue; // giant footprints are usually stadiums/landmarks
-      for (let gx = gx0; gx <= gx1; gx++) for (let gy = gy0; gy <= gy1; gy++) occ.add(gx + ',' + gy);
-    }
-  }
-  const blocked = (lng, lat) => occ.has(Math.floor(lng * mPerDegLng / OC) + ',' + Math.floor(lat * mPerDegLat / OC));
-
-  const spots = { pine: [], oak: [], poplar: [], maple: [], shrub: [] };
-  let total = 0;
-  const push = (kind, lng, lat, sc) => { spots[kind].push({ lng, lat, sc }); total++; };
-
-  // ---- Parks, woods & lawns: density follows real area, with natural clumps and open meadows ----
-  const treeLayers = ['landcover_wood', 'park', 'landcover_grass', 'landuse_cemetery'].filter(id => map.getLayer(id));
-  if (treeLayers.length) {
-    const polys = [];
-    for (const f of map.queryRenderedFeatures({ layers: treeLayers })) {
-      const g = f.geometry;
-      if (!g) continue;
-      const rings = g.type === 'Polygon' ? [g.coordinates[0]] : g.type === 'MultiPolygon' ? g.coordinates.map(p => p[0]) : [];
-      for (const ring of rings) {
-        if (!ring || ring.length < 3) continue;
-        let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-        for (const p of ring) { if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0]; if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1]; }
-        // clip to the tree radius
-        x0 = Math.max(x0, center.lng - R / cosLat); x1 = Math.min(x1, center.lng + R / cosLat);
-        y0 = Math.max(y0, center.lat - R); y1 = Math.min(y1, center.lat + R);
-        if (x0 >= x1 || y0 >= y1) continue;
-        const d = Math.hypot(((x0 + x1) / 2 - center.lng) * cosLat, (y0 + y1) / 2 - center.lat);
-        // OSM parks & gardens arrive as landcover_grass with a park-like subclass: give them park density
-        const sub = String(f.properties?.subclass || '');
-        const kind = f.layer.id === 'landcover_grass' && /park|garden|village_green|recreation|playground|cemetery|zoo/.test(sub) ? 'park' : f.layer.id;
-        polys.push({ ring, x0, x1, y0, y1, d, kind });
-      }
-    }
-    polys.sort((a, b) => a.d - b.d);
-    for (const P of polys) {
-      if (total >= BUDGET) break;
-      const isWood = P.kind === 'landcover_wood';
-      const isGrass = P.kind === 'landcover_grass';
-      const spacing = (isWood ? 10 : isGrass ? 24 : 12.5) / Math.sqrt(Math.min(1.2, dd + 0.2));
-      const stLat = spacing / mPerDegLat, stLng = spacing / mPerDegLng;
-      for (let y = P.y0 + stLat * 0.5; y < P.y1 && total < BUDGET; y += stLat) {
-        for (let x = P.x0 + stLng * 0.5; x < P.x1 && total < BUDGET; x += stLng) {
-          const hx = treeHash(x * 1e4, y * 1e4), hy = treeHash(y * 1e4 + 7.3, x * 1e4 - 3.1);
-          const jx = x + (hx - 0.5) * stLng * 0.9, jy = y + (hy - 0.5) * stLat * 0.9;
-          // low-frequency clump noise (in meters) leaves open lawns between groves in parks
-          const mx = jx * mPerDegLng / 55, my = jy * mPerDegLat / 55;
-          const clump = Math.sin(mx) * Math.cos(my * 1.3) + Math.sin(mx * 0.47 + my * 0.71) * 0.8;
-          if (!isWood && clump < (isGrass ? 0.55 : -0.3)) continue;
-          if (!pointInRing(jx, jy, P.ring) || blocked(jx, jy)) continue;
-          const r = treeHash(jx * 3e4, jy * 3e4);
-          const sc = 1.25 + r * 0.75; // mature park trees: 10-18 m tall
-          let kind;
-          if (isWood) kind = r < 0.38 ? 'pine' : r < 0.82 ? 'oak' : r < 0.9 ? 'poplar' : 'shrub';
-          else kind = r < 0.12 ? 'pine' : r < 0.5 ? 'oak' : r < 0.7 ? 'maple' : r < 0.8 ? 'poplar' : 'shrub';
-          // shrubs hug the edges of groves
-          if (!isWood && clump < 0.05 && r > 0.35) kind = 'shrub';
-          push(kind, jx, jy, sc);
-        }
-      }
-    }
-  }
-
-  // ---- Street trees: lined up along both sides of real streets ----
-  const streetBudget = Math.round(900 * dd);
-  let streetCount = 0;
-  const off = 9.5;
-  for (let i = 0; i < roadPathCache.length && streetCount < streetBudget && total < BUDGET + streetBudget; i++) {
-    const { coords, cumM, totalM } = roadPathCache[i];
-    if (!coords || coords.length < 2 || totalM < 40) continue;
-    const every = 15 + (i % 3) * 3;
-    let seg = 0;
-    for (let s = 8; s < totalM - 6 && streetCount < streetBudget; s += every) {
-      while (seg < cumM.length - 2 && cumM[seg + 1] < s) seg++;
-      const a = coords[seg], b = coords[seg + 1];
-      const segLen = (cumM[seg + 1] - cumM[seg]) || 1;
-      const t = (s - cumM[seg]) / segLen;
-      const lng = a[0] + (b[0] - a[0]) * t, lat = a[1] + (b[1] - a[1]) * t;
-      const dxm = (b[0] - a[0]) * mPerDegLng, dym = (b[1] - a[1]) * mPerDegLat, L = Math.hypot(dxm, dym) || 1;
-      for (const side of [-1, 1]) {
-        const tl = lng + (-dym / L) * off * side / mPerDegLng, tt = lat + (dxm / L) * off * side / mPerDegLat;
-        if (Math.abs(tl - center.lng) * cosLat > R || Math.abs(tt - center.lat) > R) continue;
-        if (blocked(tl, tt)) continue;
-        if (treeHash(tl * 2e4, tt * 2e4) < 0.18) continue; // natural gaps
-        push(treeHash(tt * 5e4, tl * 5e4) < 0.7 ? 'maple' : 'oak', tl, tt, 1.0 + treeHash(tl, tt) * 0.35);
-        streetCount++;
-      }
-    }
-  }
-  if (!total) return;
-
-  const K = getTreeKit();
-  const dummy = new THREE.Object3D();
-  const col = new THREE.Color();
-  const addSpecies = (list, trunkGeo, leafGeo, palette, rotStep) => {
-    if (!list.length) return;
-    const leaf = new THREE.InstancedMesh(leafGeo, K.leafMat, list.length);
-    const trunk = trunkGeo ? new THREE.InstancedMesh(trunkGeo, K.trunkMat, list.length) : null;
-    leaf.castShadow = true; leaf.receiveShadow = true;
-    if (trunk) trunk.castShadow = true;
-    list.forEach((sp, i) => {
-      const m = lngLatToMeters(sp.lng, sp.lat);
-      dummy.position.set(m.x, 0, m.z);
-      dummy.rotation.set(0, (i * rotStep) % (Math.PI * 2), 0);
-      dummy.scale.set(sp.sc, sp.sc * (0.9 + treeHash(i, sp.sc) * 0.25), sp.sc);
-      dummy.updateMatrix();
-      leaf.setMatrixAt(i, dummy.matrix);
-      if (trunk) trunk.setMatrixAt(i, dummy.matrix);
-      const pick = palette[Math.floor(treeHash(sp.lng * 9e3, sp.lat * 9e3) * palette.length)];
-      col.setHex(pick).multiplyScalar(0.92 + treeHash(sp.lat * 7e3, i) * 0.16);
-      leaf.setColorAt(i, col);
-    });
-    if (leaf.instanceColor) leaf.instanceColor.needsUpdate = true;
-    treeGroup.add(leaf);
-    if (trunk) treeGroup.add(trunk);
-  };
-  addSpecies(spots.pine, K.pineTrunk, K.pineLeaf, TREE_GREENS.pine, 1.1);
-  addSpecies(spots.oak, K.oakTrunk, K.oakLeaf, TREE_GREENS.oak, 2.13);
-  addSpecies(spots.poplar, K.poplarTrunk, K.poplarLeaf, TREE_GREENS.poplar, 0.7);
-  addSpecies(spots.maple, K.mapleTrunk, K.mapleLeaf, TREE_GREENS.maple, 1.7);
-  addSpecies(spots.shrub, null, K.shrub, TREE_GREENS.shrub, 2.9);
-}
 
 function buildGlobalBiomeGeoJSON() {
   // Coarse real-world arid & desert belts rendered in CapitalRift warm sandy gold (#d6b76c)
@@ -4930,6 +5351,7 @@ function animLoop(now) {
   }
 
   stepSimulation(realDt);
+  cityStreamTick();
 
   const z = map ? map.getZoom() : 1.7;
   // Gentle slow idle globe spin when zoomed all the way out to space
@@ -5047,7 +5469,8 @@ function drawMapBadge(x, y, text, bg) {
    6. REAL OSM BUILDING & STREET HIT-TESTING -> DYNAMIC DEEDS ANYWHERE ON EARTH
    ============================================================================ */
 function findHeroOrDynamicBuilding(lng, lat) {
-  return S.buildings.find(b => Math.hypot(b.lng - lng, b.lat - lat) < 0.00045);
+  // hand-placed hero buildings answer for a wide radius; real OSM buildings only for their own spot
+  return S.buildings.find(b => Math.hypot(b.lng - lng, b.lat - lat) < (String(b.id).startsWith('osm_') ? 0.00008 : 0.00045));
 }
 
 function polygonAreaMeters2(ring) {
@@ -5062,24 +5485,29 @@ function polygonAreaMeters2(ring) {
   return Math.max(85, Math.round(Math.abs(area) / 2));
 }
 
-function getOrCreateBuildingFromOSM(feature, clickLngLat) {
+function getOrCreateBuildingFromOSM(feature, clickLngLat, lot = null) {
   const geom = feature.geometry;
   const ring = geom.type === 'Polygon' ? geom.coordinates[0] : geom.coordinates[0][0];
   const cLng = ring.reduce((a, p) => a + p[0], 0) / ring.length;
   const cLat = ring.reduce((a, p) => a + p[1], 0) / ring.length;
 
-  let existing = findHeroOrDynamicBuilding(cLng, cLat);
-  if (existing) return existing;
-
-  const h = Number(feature.properties?.render_height) || 14;
-  const floors = Math.max(1, Math.round(h / 3.5));
-  const footprint = polygonAreaMeters2(ring);
-  const lot = Math.round(footprint * 1.18);
   const id = 'osm_' + cLng.toFixed(5) + '_' + cLat.toFixed(5);
+  const h = Number(feature.properties?.render_height) || 14;
+  const footprint = polygonAreaMeters2(ring);
+  let existing = S.buildings.find(x => x.id === id) || findHeroOrDynamicBuilding(cLng, cLat);
+  if (existing) {
+    // The survey found this building's real lot: deeds that haven't been bought yet are re-appraised with it
+    if (lot && existing.lotId !== lot.id && existing.owner !== S.player.name && existing.ownerType !== 'protected') {
+      existing.lot = lot.area; existing.lotRing = lot.ring; existing.lotId = lot.id;
+      existing.appraised = appraiseBuilding(cLng, cLat, existing.footprint || footprint, existing.floors * 3.5, lot.area).appraised;
+    }
+    return existing;
+  }
+
+  const lotArea = lot ? lot.area : Math.round(footprint * 1.18);
+  const ap = appraiseBuilding(cLng, cLat, footprint, h, lotArea);
+  const floors = ap.floors, landVal = ap.landVal, appraised = ap.appraised;
   const rawName = feature.properties?.name || `Building #${Math.abs(Math.round(cLng*100000)) % 900 + 100}`;
-  const landVal = estimateRealWorldLandValue(cLng, cLat, lot, false, false, false, 'secondary');
-  const buildRatePerFloorM2 = Math.round(850 * (0.45 + landVal.metroFactor * 0.85));
-  const appraised = Math.round(lot * landVal.pricePerM2 + footprint * floors * buildRatePerFloorM2);
   const landlords = ['Lakefront Capital REIT', 'Dearborn Heritage Trust', 'Global Property REIT', 'Midwest Commercial Holdings'];
   const landlord = landlords[Math.abs(Math.round(cLat*10000)) % landlords.length];
 
@@ -5090,7 +5518,7 @@ function getOrCreateBuildingFromOSM(feature, clickLngLat) {
 
   const b = {
     id, name: rawName, hub: 'world', type: floors > 18 ? 'Tower' : (floors > 5 ? 'Commercial' : 'Building'),
-    lng: cLng, lat: cLat, floors, footprint, lot,
+    lng: cLng, lat: cLat, floors, footprint, lot: lotArea, lotRing: lot ? lot.ring : null, lotId: lot ? lot.id : null,
     footTraffic: +(1.4 + (floors % 10) * 0.14).toFixed(1),
     appraised, owner: landlord, ownerType: 'npc',
     rooms: [
@@ -5226,250 +5654,587 @@ function makeRoadRibbonPoly(p0, p1, halfWm, mPerLng, mPerLat) {
 
 let ROAD_PARCELS = [];
 
-function buildRoadBoundedParcels() {
-  ROAD_PARCELS = [];
-  if (!map || !window.polygonClipping || map.getZoom() < 14.78) return;
+/* ============================================================================
+   LAND & LOTS — realistic parcels (runs in a background worker)
+   - Every building sits on its own lot: the footprint plus a reasonable yard, split fairly
+     with its neighbours. A building and its lot are only sold together, through the deed.
+   - Open ground inside a block becomes vacant lots you can buy on their own, capped by area:
+     downtown ~1 acre, suburbs ~5 acres, countryside and farmland up to 160 acres.
+   - Roads, rails, rivers, canals, lakes and the sea are never for sale.
+   Land is surveyed in fixed cells (~670 m) that are computed once and cached, so panning
+   never recomputes what you already saw.
+   ============================================================================ */
+const PCELL_LNG = 0.008, PCELL_LAT = 0.006, PCELL_MARGIN = 0.0015;
+const ACRE_M2 = 4046.86;
+const LAND_CAPS = { urban: 1 * ACRE_M2, suburban: 5 * ACRE_M2, rural: 160 * ACRE_M2 };
 
-  const pc = window.polygonClipping;
-  const c = map.getCenter();
-  window._lastParcelCenter = { lng: c.lng, lat: c.lat };
+// Lot rules for the neighbourhood around a point: size cap for vacant lots and the yard kept around buildings
+function landRulesAt(lng, lat) {
+  const tier = estimateRealWorldLandValue(lng, lat, 1000, false, false, false, 'minor').tierLabel;
+  if (tier === 'Prime Urban CBD') return { tier, cap: LAND_CAPS.urban, setback: 2.5 };
+  if (tier === 'Inner City Block') return { tier, cap: LAND_CAPS.urban, setback: 4 };
+  if (tier === 'Suburban / Town Parcel') return { tier, cap: LAND_CAPS.suburban, setback: 7 };
+  return { tier, cap: LAND_CAPS.rural, setback: 18 };
+}
+const fmtAcres = m2 => (m2 / ACRE_M2 >= 10 ? Math.round(m2 / ACRE_M2) : +(m2 / ACRE_M2).toFixed(2)) + ' ac';
 
-  // Span the full camera viewport (extending slightly past viewport edges so no square boundary shows!)
-  const b = map.getBounds();
-  const maxHalfLng = 0.026, maxHalfLat = 0.022;
-  const minLng = Math.max(b.getWest() - 0.002, c.lng - maxHalfLng);
-  const maxLng = Math.min(b.getEast() + 0.002, c.lng + maxHalfLng);
-  const minLat = Math.max(b.getSouth() - 0.002, c.lat - maxHalfLat);
-  const maxLat = Math.min(b.getNorth() + 0.002, c.lat + maxHalfLat);
-  const outerBox = [[[minLng, minLat], [maxLng, minLat], [maxLng, maxLat], [minLng, maxLat], [minLng, minLat]]];
+// ---- the worker-side surveyor (pure function: also runs on the main thread as a fallback) ----
+function parcelCellJob(J) {
+  const pc = typeof polygonClipping !== 'undefined' ? polygonClipping : self.polygonClipping;
+  const [cx0, cy0, cx1, cy1] = J.core, [mx0, my0, mx1, my1] = J.margin;
+  const KX = J.mPerLng, KY = J.mPerLat, ox = mx0, oy = my0;
+  const areaRing = r => { let a = 0; for (let i = 0, n = r.length; i < n; i++) { const p = r[i], q = r[(i + 1) % n]; a += (p[0] - ox) * KX * (q[1] - oy) * KY - (q[0] - ox) * KX * (p[1] - oy) * KY; } return Math.abs(a) / 2; };
+  const areaPoly = poly => poly.reduce((s, r, i) => s + (i ? -areaRing(r) : areaRing(r)), 0);
+  const perim = r => { let L = 0; for (let i = 1; i < r.length; i++) L += Math.hypot((r[i][0] - r[i - 1][0]) * KX, (r[i][1] - r[i - 1][1]) * KY); return L; };
+  const bbox = r => { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; for (const p of r) { if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0]; if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1]; } return [x0, y0, x1, y1]; };
+  const bbHit = (a, b) => a[0] <= b[2] && a[2] >= b[0] && a[1] <= b[3] && a[3] >= b[1];
+  const inRing = (x, y, ring) => { let ins = false; for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) { const xi = ring[i][0], yi = ring[i][1], xj = ring[j][0], yj = ring[j][1]; if (((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / ((yj - yi) || 1e-12) + xi)) ins = !ins; } return ins; };
+  const inPoly = (x, y, poly) => inRing(x, y, poly[0]) && !poly.slice(1).some(h => inRing(x, y, h));
+  const closed = r => (r[0][0] === r[r.length - 1][0] && r[0][1] === r[r.length - 1][1]) ? r : r.concat([r[0]]);
+  const centroid = r => { let sx = 0, sy = 0; const n = r.length - 1 || 1; for (let i = 0; i < n; i++) { sx += r[i][0]; sy += r[i][1]; } return [sx / n, sy / n]; };
+  // A point guaranteed to be inside the ring (the corner average of an L- or U-shaped building can fall outside it):
+  // middle of the widest span of a horizontal line through the shape
+  const innerPoint = r => {
+    const c = centroid(r);
+    if (inRing(c[0], c[1], r)) return c;
+    const bb = bbox(r);
+    let best = c, bestW = -1;
+    for (const f of [0.5, 0.3, 0.7, 0.15, 0.85]) {
+      const y = bb[1] + (bb[3] - bb[1]) * f, xs = [];
+      for (let i = 0; i < r.length - 1; i++) {
+        const A = r[i], B = r[i + 1];
+        if ((A[1] > y) !== (B[1] > y)) xs.push(A[0] + (y - A[1]) / (B[1] - A[1]) * (B[0] - A[0]));
+      }
+      xs.sort((a, b) => a - b);
+      for (let k = 0; k + 1 < xs.length; k += 2) if (xs[k + 1] - xs[k] > bestW) { bestW = xs[k + 1] - xs[k]; best = [(xs[k] + xs[k + 1]) / 2, y]; }
+      if (bestW > 0) break;
+    }
+    return best;
+  };
+  const safe = (fn, fb) => { try { return fn(); } catch { return fb; } };
+  const diffAll = (base, cuts, batch = 40) => {
+    let cur = base;
+    for (let i = 0; i < cuts.length && cur.length; i += batch) {
+      const sl = cuts.slice(i, i + batch);
+      try { cur = pc.difference(cur, ...sl); }
+      catch { for (const c of sl) { try { cur = pc.difference(cur, c); } catch {} } }
+    }
+    return cur;
+  };
+  const toM = (x, y) => [(x - ox) * KX, (y - oy) * KY];
+  const toLL = (X, Y) => [X / KX + ox, Y / KY + oy];
+  const ribbon = (a, b, hw) => {
+    const dx = (b[0] - a[0]) * KX, dy = (b[1] - a[1]) * KY, L = Math.hypot(dx, dy);
+    if (L < 0.5) return null;
+    const tx = dx / L, ty = dy / L, nx = -ty, ny = tx, ext = Math.min(hw * 0.65, 5);
+    const ax = a[0] - tx * ext / KX, ay = a[1] - ty * ext / KY, bx = b[0] + tx * ext / KX, by = b[1] + ty * ext / KY;
+    const ex = nx * hw / KX, ey = ny * hw / KY, c0 = [ax + ex, ay + ey];
+    return [[c0, [bx + ex, by + ey], [bx - ex, by - ey], [ax - ex, ay - ey], c0]];
+  };
+  // keep the part of a convex polygon (meters) where ax*x + ay*y <= rhs
+  const clipHalf = (poly, ax, ay, rhs) => {
+    const out = [];
+    for (let i = 0; i < poly.length; i++) {
+      const P = poly[i], Q = poly[(i + 1) % poly.length];
+      const dp = ax * P[0] + ay * P[1] - rhs, dq = ax * Q[0] + ay * Q[1] - rhs;
+      if (dp <= 0) out.push(P);
+      if ((dp < 0 && dq > 0) || (dp > 0 && dq < 0)) { const t = dp / (dp - dq); out.push([P[0] + (Q[0] - P[0]) * t, P[1] + (Q[1] - P[1]) * t]); }
+    }
+    return out;
+  };
+  // distance from point c (meters) along unit dir u to where it leaves ring (meters); 0 if c is outside
+  const exitDist = (ringM, c, u) => {
+    let best = Infinity;
+    for (let i = 0; i < ringM.length - 1; i++) {
+      const A = ringM[i], B = ringM[i + 1];
+      const ex = B[0] - A[0], ey = B[1] - A[1];
+      const den = u[0] * ey - u[1] * ex;
+      if (Math.abs(den) < 1e-9) continue;
+      const t = ((A[0] - c[0]) * ey - (A[1] - c[1]) * ex) / den;
+      const s = ((A[0] - c[0]) * u[1] - (A[1] - c[1]) * u[0]) / den;
+      if (t > 0 && s >= 0 && s <= 1 && t < best) best = t;
+    }
+    return best === Infinity ? 0 : best;
+  };
 
-  const latBucket = Math.round(c.lat * 20) / 20;
-  const mPerLat = 111132.92;
-  const mPerLng = 111412.84 * Math.cos(latBucket * Math.PI / 180);
+  // 1. Buildings. One map feature can hold many separate buildings, and a building crossing a tile edge
+  //    arrives as one piece per tile: glue only pieces of the same feature from different tiles that touch.
+  const pieces = J.buildings.map(b => { const ring = closed(b.ring); return { ...b, ring, bb: bbox(ring) }; });
+  const byId = new Map();
+  pieces.forEach((b, i) => { if (b.id == null) return; let g = byId.get(b.id); if (!g) byId.set(b.id, (g = [])); g.push(i); });
+  const glued = new Set();
+  const tol = 1.5 / KX;
+  for (const idx of byId.values()) {
+    if (idx.length < 2) continue;
+    for (let a = 0; a < idx.length; a++) for (let c = a + 1; c < idx.length; c++) {
+      const A = pieces[idx[a]], C = pieces[idx[c]];
+      if (glued.has(idx[a]) || glued.has(idx[c]) || A.t === C.t) continue;
+      if (!bbHit([A.bb[0] - tol, A.bb[1] - tol, A.bb[2] + tol, A.bb[3] + tol], C.bb)) continue;
+      const u = safe(() => pc.union([A.ring], [C.ring]), null);
+      if (u && u.length === 1) { A.ring = u[0][0]; A.bb = bbox(A.ring); A.h = Math.max(A.h || 0, C.h || 0); glued.add(idx[c]); }
+    }
+  }
+  const blds = [];
+  pieces.forEach((b, i) => {
+    if (glued.has(i)) return;
+    const c = innerPoint(b.ring);
+    blds.push({ id: b.id, ring: b.ring, h: b.h || 0, name: b.name || null, cLng: c[0], cLat: c[1], bb: b.bb, area: areaRing(b.ring) });
+  });
+  blds.sort((a, b) => b.area - a.area);
+  const HS = 20 / KX, HSy = 20 / KY;
+  const grid = new Map();
+  const top = [];
+  for (const b of blds) {
+    let parent = null;
+    for (const B of (grid.get(Math.floor(b.cLng / HS) + ',' + Math.floor(b.cLat / HSy)) || [])) {
+      // a building:part sits inside its outline: its inner point and most of its corners are inside
+      if (B.bb[0] <= b.cLng && b.cLng <= B.bb[2] && B.bb[1] <= b.cLat && b.cLat <= B.bb[3] && inRing(b.cLng, b.cLat, B.ring)) {
+        let inside = 0;
+        // (corners nudged 10% toward the part's middle, so walls shared with the outline count as inside)
+        for (let i = 0; i < b.ring.length - 1; i++) {
+          const qx = b.ring[i][0] + (b.cLng - b.ring[i][0]) * 0.1, qy = b.ring[i][1] + (b.cLat - b.ring[i][1]) * 0.1;
+          if (inRing(qx, qy, B.ring)) inside++;
+        }
+        if (inside >= 0.75 * (b.ring.length - 1)) { parent = B; break; }
+      }
+    }
+    if (parent) { parent.h = Math.max(parent.h, b.h); if (!parent.name && b.name) parent.name = b.name; continue; }
+    top.push(b);
+    for (let gx = Math.floor(b.bb[0] / HS); gx <= Math.floor(b.bb[2] / HS); gx++) {
+      for (let gy = Math.floor(b.bb[1] / HSy); gy <= Math.floor(b.bb[3] / HSy); gy++) {
+        const kk = gx + ',' + gy;
+        let arr = grid.get(kk);
+        if (!arr) grid.set(kk, (arr = []));
+        arr.push(b);
+      }
+    }
+  }
+  const nearFootprints = bb => {
+    const res = new Set();
+    for (let gx = Math.floor(bb[0] / HS); gx <= Math.floor(bb[2] / HS); gx++)
+      for (let gy = Math.floor(bb[1] / HSy); gy <= Math.floor(bb[3] / HSy); gy++)
+        for (const b of (grid.get(gx + ',' + gy) || [])) if (bbHit(b.bb, bb)) res.add(b);
+    return [...res];
+  };
 
-  // Query live OSM roads (car streets, highways, service lanes, bridges, rails)
-  const roadLayers = [
-    'road_motorway','road_motorway_link','road_trunk_primary','road_link','road_secondary_tertiary',
-    'road_minor','road_service_track','bridge_motorway','bridge_motorway_link','bridge_trunk_primary',
-    'bridge_link','bridge_secondary_tertiary','bridge_street','bridge_service_track','road_major_rail','bridge_major_rail'
-  ].filter(id => map.getLayer(id));
+  // 2. Blocks = survey area minus roads, rails, waterways and open water
+  const ribs = [];
+  for (const s of J.lines) { const r = ribbon(s[0], s[1], s[2]); if (r) ribs.push({ rib: r, bb: bbox(r[0]) }); }
+  const water = J.waterPolys.map(w => w.map(closed));
+  const waterBB = water.map(w => bbox(w[0]));
+  const blocks = diffAll([[[[mx0, my0], [mx1, my0], [mx1, my1], [mx0, my1], [mx0, my0]]]], ribs.map(r => r.rib).concat(water));
 
-  const roadFeats = roadLayers.length ? map.queryRenderedFeatures({ layers: roadLayers }) : [];
-  const cutPolys = [];
-  const seenSeg = new Set();
-  const roadMeta = [];
+  const out = [];
+  const inCore = (x, y) => x >= cx0 && x < cx1 && y >= cy0 && y < cy1;
+  const BL = blocks.map(poly => ({ poly, bb: bbox(poly[0]), bl: [] })).filter(B => areaPoly(B.poly) > 30);
+  for (const b of top) {
+    for (const B of BL) if (bbHit(B.bb, [b.cLng, b.cLat, b.cLng, b.cLat]) && inPoly(b.cLng, b.cLat, B.poly)) { B.bl.push(b); break; }
+  }
+  const D = J.setback;
 
-  for (const rf of roadFeats) {
-    if (cutPolys.length >= 520) break;
-    const lid = rf.layer?.id || '';
-    let halfWm = 4.8;
-    let rHint = 'minor';
-    if (lid.includes('motorway') || lid.includes('trunk')) { halfWm = 10.5; rHint = 'motorway'; }
-    else if (lid.includes('primary') || lid.includes('secondary')) { halfWm = 7.2; rHint = 'primary'; }
-    else if (lid.includes('tertiary') || lid.includes('link') || lid.includes('rail')) { halfWm = 5.4; rHint = 'secondary'; }
-    else if (lid.includes('service')) { halfWm = 3.4; rHint = 'service'; }
+  for (const B of BL) {
+    // 3. One lot per building: footprint + yard, split with each close neighbour halfway across the gap between them
+    const lots = [];
+    for (const b of B.bl) b.ringM = b.ring.map(p => toM(p[0], p[1]));
+    for (const b of B.bl) {
+      const [X0, Y0] = toM(b.bb[0], b.bb[1]), [X1, Y1] = toM(b.bb[2], b.bb[3]);
+      let poly = [[X0 - D, Y0 - D], [X1 + D, Y0 - D], [X1 + D, Y1 + D], [X0 - D, Y1 + D]];
+      const ci = toM(b.cLng, b.cLat);
+      const reach = [b.bb[0] - 2.5 * D / KX, b.bb[1] - 2.5 * D / KY, b.bb[2] + 2.5 * D / KX, b.bb[3] + 2.5 * D / KY];
+      for (const o of B.bl) {
+        if (o === b || !bbHit(o.bb, reach)) continue;
+        const cj = toM(o.cLng, o.cLat);
+        const d = Math.hypot(cj[0] - ci[0], cj[1] - ci[1]);
+        if (d < 0.01) continue;
+        const u = [(cj[0] - ci[0]) / d, (cj[1] - ci[1]) / d];
+        const ti = exitDist(b.ringM, ci, u), tj = exitDist(o.ringM, cj, [-u[0], -u[1]]);
+        const at = Math.max(0.05 * d, Math.min(0.95 * d, ti + (d - ti - tj) / 2));
+        poly = clipHalf(poly, u[0], u[1], u[0] * (ci[0] + u[0] * at) + u[1] * (ci[1] + u[1] * at));
+        if (poly.length < 3) break;
+      }
+      if (poly.length < 3) continue;
+      const cand = poly.map(([X, Y]) => toLL(X, Y));
+      cand.push(cand[0]);
+      let lot = safe(() => pc.intersection(B.poly, [cand]), []);
+      const others = nearFootprints(bbox(cand)).filter(o => o !== b).map(o => [o.ring]);
+      if (others.length && lot.length) lot = diffAll(lot, others);
+      lot = safe(() => pc.union(lot, [b.ring]), lot);
+      if (!lot.length) continue;
+      let best = lot[0];
+      for (const p of lot) if (areaPoly(p) > areaPoly(best)) best = p;
+      lots.push({ b, poly: best });
+    }
 
-    const g = rf.geometry;
-    if (!g) continue;
-    const lines = g.type === 'LineString' ? [g.coordinates] : (g.type === 'MultiLineString' ? g.coordinates : []);
-    for (const rawLine of lines) {
-      const line = decimateCoords(rawLine, 0.000045);
-      for (let i = 1; i < line.length; i++) {
-        if (cutPolys.length >= 520) break;
-        const p0 = line[i - 1], p1 = line[i];
-        const segMinX = Math.min(p0[0], p1[0]), segMaxX = Math.max(p0[0], p1[0]);
-        const segMinY = Math.min(p0[1], p1[1]), segMaxY = Math.max(p0[1], p1[1]);
-        if (segMaxX < minLng - 0.001 || segMinX > maxLng + 0.001 || segMaxY < minLat - 0.001 || segMinY > maxLat + 0.001) continue;
-        const sk = `${Math.round(p0[0]*2e4)},${Math.round(p0[1]*2e4)}-${Math.round(p1[0]*2e4)},${Math.round(p1[1]*2e4)}`;
-        if (seenSeg.has(sk)) continue;
-        seenSeg.add(sk);
-        const rib = makeRoadRibbonPoly(p0, p1, halfWm, mPerLng, mPerLat);
-        if (rib) {
-          cutPolys.push(rib);
-          roadMeta.push({ x: (p0[0]+p1[0])/2, y: (p0[1]+p1[1])/2, rHint });
+    // 4. Vacant ground left in the block, split on a world-aligned grid into lots no larger than the local cap
+    const vac = diffAll([B.poly], lots.map(l => l.poly).concat(nearFootprints(B.bb).map(o => [o.ring])));
+    for (const vp of vac) {
+      const a = areaPoly(vp);
+      if (a < 150 || a / Math.max(1, perim(vp[0])) < 2.2) continue; // slivers and alleys are not lots
+      const vbb = bbox(vp[0]);
+      const c = centroid(vp[0]);
+      const isFarm = J.farm.some(f => bbHit(f.bb, vbb) && inRing(c[0], c[1], f.ring));
+      const cap = isFarm ? J.ruralCap : J.cap;
+      const kx = Math.max(1, Math.ceil((cx1 - cx0) * KX / Math.sqrt(cap))), ky = Math.max(1, Math.ceil((cy1 - cy0) * KY / Math.sqrt(cap)));
+      const sx = (cx1 - cx0) / kx, sy = (cy1 - cy0) / ky;
+      for (let i = Math.floor((vbb[0] - cx0) / sx); i <= Math.floor((vbb[2] - cx0) / sx); i++) {
+        for (let j = Math.floor((vbb[1] - cy0) / sy); j <= Math.floor((vbb[3] - cy0) / sy); j++) {
+          const gx0 = cx0 + i * sx, gy0 = cy0 + j * sy;
+          if (!inCore(gx0 + sx / 2, gy0 + sy / 2)) continue; // grid cells outside the core belong to the neighbouring survey cell
+          const cellBox = [[[gx0, gy0], [gx0 + sx, gy0], [gx0 + sx, gy0 + sy], [gx0, gy0 + sy], [gx0, gy0]]];
+          for (const ip of safe(() => pc.intersection(vp, cellBox), [])) {
+            const ia = areaPoly(ip);
+            if (ia < (isFarm ? 1500 : 150) || ia / Math.max(1, perim(ip[0])) < 2.2) continue;
+            const cc = centroid(ip[0]);
+            out.push({ kind: 'vacant', rings: ip, area: Math.round(ia), cLng: cc[0], cLat: cc[1], farm: isFarm });
+          }
         }
       }
     }
-  }
-
-  // Also exclude open water so parcels stop cleanly at shorelines
-  const waterRings = [];
-  const waterFeats = map.getLayer('water') ? map.queryRenderedFeatures({ layers: ['water'] }) : [];
-  for (const wf of waterFeats) {
-    if (cutPolys.length >= 300) break;
-    const g = wf.geometry;
-    const rings = g?.type === 'Polygon' ? [g.coordinates[0]] : (g?.type === 'MultiPolygon' ? g.coordinates.map(p => p[0]) : []);
-    for (const r of rings) {
-      if (!r || r.length < 4) continue;
-      const dec = decimateCoords(r, 0.00008);
-      if (dec.length >= 4) {
-        if (dec[0][0] !== dec[dec.length-1][0] || dec[0][1] !== dec[dec.length-1][1]) dec.push(dec[0]);
-        cutPolys.push([dec]);
-        waterRings.push(dec);
-      }
+    for (const { b, poly } of lots) {
+      if (!inCore(b.cLng, b.cLat)) continue;
+      out.push({ kind: 'lot', rings: poly, area: Math.round(areaPoly(poly)), cLng: b.cLng, cLat: b.cLat, bId: b.id, fp: b.ring, fpArea: Math.round(b.area), h: b.h, name: b.name });
     }
   }
 
-  const parkRings = [];
-  const parkFeats = map.getLayer('park') ? map.queryRenderedFeatures({ layers: ['park'] }) : [];
-  for (const pf of parkFeats) {
-    const g = pf.geometry;
-    const rings = g?.type === 'Polygon' ? [g.coordinates[0]] : (g?.type === 'MultiPolygon' ? g.coordinates.map(p => p[0]) : []);
-    for (const r of rings) {
-      if (!r || r.length < 4) continue;
-      parkRings.push(r); // parks are normal buildable land; only used for the "near park" price bonus
+  // 5. Check land the player already owns here: how much of it is under buildings, roads or water?
+  const checks = [];
+  for (const P of J.owned) {
+    const ring = closed(P.ring), bb = bbox(ring), n = 18;
+    let tot = 0, bad = 0;
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+      const x = bb[0] + (i + 0.5) / n * (bb[2] - bb[0]), y = bb[1] + (j + 0.5) / n * (bb[3] - bb[1]);
+      if (!inRing(x, y, ring)) continue;
+      tot++;
+      const pt = [x, y, x, y];
+      if (nearFootprints(pt).some(o => inRing(x, y, o.ring)) ||
+          water.some((w, k) => bbHit(waterBB[k], pt) && inPoly(x, y, w)) ||
+          ribs.some(r => bbHit(r.bb, pt) && inRing(x, y, r.rib[0]))) bad++;
     }
+    checks.push({ id: P.id, bad: tot ? bad / tot : 0 });
   }
-
-  // Farmland polygons in view
-  const farmRings = [];
-  const farmFeats = map.getLayer('cr-farmland') ? map.queryRenderedFeatures({ layers: ['cr-farmland'] }) : [];
-  for (const ff of farmFeats) {
-    const g = ff.geometry;
-    const rings = g?.type === 'Polygon' ? [g.coordinates[0]] : (g?.type === 'MultiPolygon' ? g.coordinates.map(p => p[0]) : []);
-    for (const r of rings) if (r && r.length >= 4) farmRings.push(r);
-  }
-
-  // Subtract road corridors and water cleanly in batches
-  let blocks = [outerBox];
-  for (let i = 0; i < cutPolys.length; i += 30) {
-    const batch = cutPolys.slice(i, i + 30);
-    try {
-      blocks = pc.difference(blocks, ...batch);
-    } catch (e) {
-      for (const single of batch) {
-        try { blocks = pc.difference(blocks, single); } catch {}
-      }
-    }
-    if (!blocks || blocks.length === 0) break;
-  }
-  if (!blocks || blocks.length === 0) return;
-
-  // Inspect each road-enclosed block & subdivide large rural/urban superblocks strictly inside road boundaries
-  const seenKeys = new Set();
-  for (const poly of blocks) {
-    if (ROAD_PARCELS.length >= 420) break;
-    const outer = poly && poly[0];
-    if (!outer || outer.length < 4) continue;
-    const bArea = polygonAreaMeters2(outer);
-    if (bArea < 260) continue;
-
-    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-    for (const pt of outer) {
-      if (pt[0] < minX) minX = pt[0]; if (pt[0] > maxX) maxX = pt[0];
-      if (pt[1] < minY) minY = pt[1]; if (pt[1] > maxY) maxY = pt[1];
-    }
-    const wM = (maxX - minX) * mPerLng, hM = (maxY - minY) * mPerLat;
-    if (wM < 6 || hM < 6 || (bArea / (wM + hM)) < 2.2) continue;
-
-    const midX = (minX + maxX) / 2, midY = (minY + maxY) / 2;
-    const isFarm = farmRings.some(fr => pointInRing(midX, midY, fr) || pointInRing(minX + (maxX-minX)*0.25, minY + (maxY-minY)*0.25, fr));
-
-    let pieces = [outer];
-    // Decide subdivision inside road bounds matching CapitalRift screenshots 17, 57, and 72
-    let stepM = 0;
-    if (bArea > 80000) {
-      stepM = 225; // Rural sections >80k m2 -> ~40,000-65,000 m2 lots inside roads (like screenshot 72)
-    } else if (bArea > 16000) {
-      stepM = isFarm ? 0 : 95; // Keep mid-size farmland whole (20-80k m2); split huge urban superblocks
-    } else if (bArea > 2800 && !isFarm) {
-      stepM = 58; // Split large city blocks into 2-4 sub-parcels (like screenshots 17 & 57)
-    }
-
-    if (stepM > 0) {
-      let stepLng = stepM / mPerLng, stepLat = stepM / mPerLat;
-      let ix0 = Math.floor(minX / stepLng), ix1 = Math.floor(maxX / stepLng);
-      let iy0 = Math.floor(minY / stepLat), iy1 = Math.floor(maxY / stepLat);
-      while ((ix1 - ix0 + 1) * (iy1 - iy0 + 1) > 36) {
-        stepM *= 1.35;
-        stepLng = stepM / mPerLng; stepLat = stepM / mPerLat;
-        ix0 = Math.floor(minX / stepLng); ix1 = Math.floor(maxX / stepLng);
-        iy0 = Math.floor(minY / stepLat); iy1 = Math.floor(maxY / stepLat);
-      }
-      const subPieces = [];
-      for (let ix = ix0; ix <= ix1; ix++) {
-        for (let iy = iy0; iy <= iy1; iy++) {
-          const x0 = ix * stepLng, y0 = iy * stepLat;
-          const cellBox = [[[x0, y0], [x0 + stepLng, y0], [x0 + stepLng, y0 + stepLat], [x0, y0 + stepLat], [x0, y0]]];
-          try {
-            const inter = pc.intersection(poly, cellBox);
-            for (const ip of inter) {
-              if (ip && ip[0] && ip[0].length >= 4) subPieces.push(ip[0]);
-            }
-          } catch {}
-        }
-      }
-      if (subPieces.length > 0) pieces = subPieces;
-    }
-
-    for (const ring of pieces) {
-      if (ROAD_PARCELS.length >= 420) break;
-      const area = polygonAreaMeters2(ring);
-      if (area < (isFarm ? 2500 : 260)) continue;
-      // Compute polygon centroid cleanly
-      let sx = 0, sy = 0, cnt = ring.length - 1;
-      for (let i = 0; i < cnt; i++) { sx += ring[i][0]; sy += ring[i][1]; }
-      const cLng = sx / cnt, cLat = sy / cnt;
-      // Ensure parcel doesn't drop inside open water
-      if (waterRings.some(wr => pointInRing(cLng, cLat, wr))) continue;
-      const pid = `parcel_${Math.round(cLng * 100000)}_${Math.round(cLat * 100000)}`;
-      if (seenKeys.has(pid)) continue;
-      seenKeys.add(pid);
-
-      const saved = S.plots.find(sp => sp.id === pid || (Math.hypot(sp.lng - cLng, sp.lat - cLat) < 0.00018));
-      const nearWater = waterRings.some(wr => Math.hypot(wr[0][0] - cLng, wr[0][1] - cLat) < 0.0022);
-      const nearPark = parkRings.some(pr => Math.hypot(pr[0][0] - cLng, pr[0][1] - cLat) < 0.0018);
-      let rHint = 'minor';
-      for (const rm of roadMeta) {
-        if (Math.hypot(rm.x - cLng, rm.y - cLat) < 0.0014) {
-          if (rm.rHint === 'motorway' || rm.rHint === 'primary') { rHint = rm.rHint; break; }
-          rHint = rm.rHint;
-        }
-      }
-      const pIsFarm = isFarm || farmRings.some(fr => pointInRing(cLng, cLat, fr));
-      const val = estimateRealWorldLandValue(cLng, cLat, area, pIsFarm, nearWater, nearPark, rHint);
-      const numCode = Math.abs(Math.round(cLng * 100000) + Math.round(cLat * 100000)) % 900000 + 100000;
-
-      ROAD_PARCELS.push({
-        id: saved ? saved.id : pid,
-        name: saved ? saved.name : (pIsFarm ? `Farmland Tract #${numCode}` : `Land Lot ${numCode}`),
-        cLng, cLat,
-        ring,
-        area: Math.round(area),
-        isFarmland: pIsFarm,
-        pricePerM2: val.pricePerM2,
-        price: saved ? saved.price : val.totalPrice,
-        tierLabel: val.tierLabel,
-        owner: saved ? saved.owner : null,
-        owned: saved ? saved.owner === S.player.name : false
-      });
-    }
-  }
+  return { parcels: out, checks };
 }
 
-function rebuildPlotGridOverlay() {
+// ---- background surveyor ----
+const PARCEL = {
+  cells: new Map(),       // cell key -> { parcels, usedAt }
+  inflight: new Set(),
+  worker: null, failed: false, seq: 0, pending: new Map(),
+  lastDisplayKey: '', timer: null
+};
+function parcelWorker() {
+  if (PARCEL.failed) return null;
+  if (PARCEL.worker) return PARCEL.worker;
+  try {
+    const src = [
+      `importScripts('https://unpkg.com/polygon-clipping@0.15.7/dist/polygon-clipping.umd.js');`,
+      parcelCellJob.toString(),
+      `self.onmessage = e => { const { id, job } = e.data; let res = null, err = null; try { res = parcelCellJob(job); } catch (ex) { err = String(ex && ex.message || ex); } self.postMessage({ id, res, err }); };`
+    ].join('\n');
+    const w = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+    w.onmessage = e => {
+      const p = PARCEL.pending.get(e.data.id);
+      if (!p) return;
+      PARCEL.pending.delete(e.data.id);
+      if (e.data.err) p.reject(new Error(e.data.err)); else p.resolve(e.data.res);
+    };
+    w.onerror = () => {
+      PARCEL.failed = true;
+      for (const [id, p] of PARCEL.pending) { PARCEL.pending.delete(id); try { p.resolve(parcelCellJob(p.job)); } catch (ex) { p.reject(ex); } }
+    };
+    PARCEL.worker = w;
+    return w;
+  } catch { PARCEL.failed = true; return null; }
+}
+function runParcelJob(job) {
+  const w = parcelWorker();
+  if (!w || !window.Worker) return Promise.resolve().then(() => parcelCellJob(job));
+  const id = ++PARCEL.seq;
+  return new Promise((resolve, reject) => { PARCEL.pending.set(id, { resolve, reject, job }); w.postMessage({ id, job }); });
+}
+
+// Map data the surveyor needs, read once per street tile and cached (see tileFeatures)
+const LAND_ROAD_HALF_W = { motorway: 10.5, trunk: 10.5, primary: 7.2, secondary: 7.2, tertiary: 5.4, rail: 5.4, minor: 4.8, service: 3.4, track: 2.6 };
+const LAND_WATERWAY_HALF_W = { river: 12, canal: 8, stream: 2.5, ditch: 1.5, drain: 1.5 };
+function segmentsOf(fs, widthOf) {
+  const items = [];
+  for (const f of fs) {
+    const hw = widthOf(f.properties || {});
+    if (!hw) continue;
+    const g = f.geometry;
+    const lines = g?.type === 'LineString' ? [g.coordinates] : g?.type === 'MultiLineString' ? g.coordinates : [];
+    for (const raw of lines) {
+      const line = decimateCoords(raw, 0.000045);
+      for (let i = 1; i < line.length; i++) items.push({ a: line[i - 1], b: line[i], hw, bb: [Math.min(line[i - 1][0], line[i][0]), Math.min(line[i - 1][1], line[i][1]), Math.max(line[i - 1][0], line[i][0]), Math.max(line[i - 1][1], line[i][1])] });
+    }
+  }
+  return items;
+}
+function polysOf(fs) {
+  const items = [];
+  for (const f of fs) {
+    const g = f.geometry;
+    const polys = g?.type === 'Polygon' ? [g.coordinates] : g?.type === 'MultiPolygon' ? g.coordinates : [];
+    for (const poly of polys) {
+      if (!poly[0] || poly[0].length < 4) continue;
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (const p of poly[0]) { if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0]; if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1]; }
+      items.push({ poly, ring: poly[0], bb: [x0, y0, x1, y1] });
+    }
+  }
+  return items;
+}
+const LAND_LAYERS = [
+  ['building', 'building', null, processBuildingTile],
+  ['proads', 'transportation', ['!=', ['get', 'brunnel'], 'tunnel'], fs => segmentsOf(fs, p => LAND_ROAD_HALF_W[p.class] || 0)],
+  ['waterway', 'waterway', ['!=', ['get', 'brunnel'], 'tunnel'], fs => segmentsOf(fs, p => LAND_WATERWAY_HALF_W[p.class] || 0)],
+  ['water', 'water', null, polysOf],
+  ['farm', 'landcover', ['==', ['get', 'class'], 'farmland'], polysOf]
+];
+function gatherLandLayers(deadline) {
+  let complete = true;
+  for (const [tag, layer, filter, proc] of LAND_LAYERS) {
+    const r = tileFeatures(layer, filter, proc, deadline, tag);
+    if (!r.complete) complete = false;
+  }
+  return complete;
+}
+const lng2tile = (lng, z) => Math.floor((lng + 180) / 360 * 2 ** z);
+const lat2tile = (lat, z) => Math.floor((1 - Math.log(Math.tan(lat * Math.PI / 180) + 1 / Math.cos(lat * Math.PI / 180)) / Math.PI) / 2 * 2 ** z);
+function tilesForBox(x0, y0, x1, y1, z = 14) {
+  const out = [];
+  for (let x = lng2tile(x0, z); x <= lng2tile(x1, z); x++) for (let y = lat2tile(y1, z); y <= lat2tile(y0, z); y++) out.push(z + '/' + x + '/' + y);
+  return out;
+}
+const bbHitLL = (a, b) => a[0] <= b[2] && a[2] >= b[0] && a[1] <= b[3] && a[3] >= b[1];
+
+// Build the worker job for one survey cell, or null while its street tiles are still loading
+function buildParcelJob(ix, iy) {
+  const core = [ix * PCELL_LNG, iy * PCELL_LAT, (ix + 1) * PCELL_LNG, (iy + 1) * PCELL_LAT];
+  const margin = [core[0] - PCELL_MARGIN, core[1] - PCELL_MARGIN, core[2] + PCELL_MARGIN, core[3] + PCELL_MARGIN];
+  for (const tk of tilesForBox(...core)) for (const [tag] of LAND_LAYERS) if (!TILE_FEATS.has(tag + '|' + tk)) return null;
+  const recs = tag => tilesForBox(...margin).map(tk => TILE_FEATS.get(tag + '|' + tk)).filter(Boolean);
+  const buildings = [], lines = [], waterPolys = [], farm = [];
+  for (const r of recs('building')) for (const b of r.items) {
+    if (b.cLng < margin[0] || b.cLng > margin[2] || b.cLat < margin[1] || b.cLat > margin[3]) continue;
+    buildings.push({ id: b.id, t: r.x + '/' + r.y, ring: b.ring, cLng: b.cLng, cLat: b.cLat, h: Number(b.f.properties?.render_height) || 0, name: b.f.properties?.name || null });
+  }
+  for (const tag of ['proads', 'waterway']) for (const r of recs(tag)) for (const s of r.items) if (bbHitLL(s.bb, margin)) lines.push([s.a, s.b, s.hw]);
+  for (const r of recs('water')) for (const w of r.items) if (bbHitLL(w.bb, margin)) waterPolys.push(w.poly);
+  for (const r of recs('farm')) for (const f of r.items) if (bbHitLL(f.bb, margin)) farm.push({ ring: f.ring, bb: f.bb });
+  const midLng = (core[0] + core[2]) / 2, midLat = (core[1] + core[3]) / 2;
+  const rules = landRulesAt(midLng, midLat);
+  const owned = S.plots.filter(p => p.owner === S.player.name && !p.landRulesOk && p.lng >= core[0] && p.lng < core[2] && p.lat >= core[1] && p.lat < core[3])
+    .map(p => ({ id: p.id, ring: plotRingOf(p) }));
+  return {
+    core, margin, mPerLat: 111132.92, mPerLng: 111412.84 * Math.cos(midLat * Math.PI / 180),
+    cap: rules.cap, ruralCap: LAND_CAPS.rural, setback: rules.setback, tier: rules.tier,
+    buildings, lines, waterPolys, farm, owned
+  };
+}
+function plotRingOf(p) {
+  if (p.ring) return p.ring;
+  const dLat = (p.radiusM || 20) / 111132.92, dLng = (p.radiusM || 20) / (111412.84 * Math.cos(p.lat * Math.PI / 180));
+  return [[p.lng - dLng, p.lat - dLat], [p.lng + dLng, p.lat - dLat], [p.lng + dLng, p.lat + dLat], [p.lng - dLng, p.lat + dLat], [p.lng - dLng, p.lat - dLat]];
+}
+
+// Survey cells covering the view (nearest first), a few at a time in the background
+function planParcels() {
+  if (!map) return;
+  if (map.getZoom() < 14.78 || !S.layers.plots || S.ui.insideBuildingId) { updateParcelDisplay(); return; }
+  const complete = gatherLandLayers(performance.now() + 8);
+  const c = map.getCenter(), b = map.getBounds();
+  const x0 = Math.max(b.getWest() - 0.002, c.lng - 0.026), x1 = Math.min(b.getEast() + 0.002, c.lng + 0.026);
+  const y0 = Math.max(b.getSouth() - 0.002, c.lat - 0.022), y1 = Math.min(b.getNorth() + 0.002, c.lat + 0.022);
+  const want = [];
+  for (let ix = Math.floor(x0 / PCELL_LNG); ix <= Math.floor(x1 / PCELL_LNG); ix++)
+    for (let iy = Math.floor(y0 / PCELL_LAT); iy <= Math.floor(y1 / PCELL_LAT); iy++) want.push([ix, iy]);
+  want.sort((a, b2) => Math.hypot((a[0] + 0.5) * PCELL_LNG - c.lng, (a[1] + 0.5) * PCELL_LAT - c.lat) - Math.hypot((b2[0] + 0.5) * PCELL_LNG - c.lng, (b2[1] + 0.5) * PCELL_LAT - c.lat));
+  PARCEL.view = want.map(([ix, iy]) => ix + ',' + iy);
+  let waiting = !complete;
+  for (const [ix, iy] of want) {
+    const key = ix + ',' + iy;
+    if (PARCEL.cells.has(key)) { PARCEL.cells.get(key).usedAt = performance.now(); continue; }
+    if (PARCEL.inflight.has(key)) { waiting = true; continue; }
+    if (PARCEL.inflight.size >= 2) { waiting = true; break; }
+    const job = buildParcelJob(ix, iy);
+    if (!job) { waiting = true; continue; }
+    PARCEL.inflight.add(key);
+    runParcelJob(job).then(res => {
+      PARCEL.inflight.delete(key);
+      PARCEL.cells.set(key, { parcels: res.parcels.map(p => enrichParcel(p, job)), usedAt: performance.now() });
+      applyOwnedLandChecks(res.checks);
+      if (PARCEL.cells.size > 160) {
+        const old = [...PARCEL.cells.entries()].sort((a, b2) => a[1].usedAt - b2[1].usedAt);
+        for (let i = 0; i < old.length - 120; i++) PARCEL.cells.delete(old[i][0]);
+      }
+      updateParcelDisplay();
+      scheduleParcelPlan(30);
+    }).catch(() => { PARCEL.inflight.delete(key); });
+  }
+  updateParcelDisplay();
+  if (waiting) scheduleParcelPlan(350);
+}
+function scheduleParcelPlan(ms) {
+  if (PARCEL.timer) return;
+  PARCEL.timer = setTimeout(() => {
+    PARCEL.timer = null;
+    if (map && !map.isMoving()) planParcels(); else scheduleParcelPlan(250);
+  }, ms);
+}
+
+// Main-thread details: ids, names, prices and owners
+function buildingIdForRing(ring) {
+  const cLng = ring.reduce((a, p) => a + p[0], 0) / ring.length;
+  const cLat = ring.reduce((a, p) => a + p[1], 0) / ring.length;
+  return 'osm_' + cLng.toFixed(5) + '_' + cLat.toFixed(5);
+}
+function appraiseBuilding(cLng, cLat, footprint, heightM, lotM2) {
+  const floors = Math.max(1, Math.round((heightM || 14) / 3.5));
+  const landVal = estimateRealWorldLandValue(cLng, cLat, lotM2, false, false, false, 'secondary');
+  const buildRatePerFloorM2 = Math.round(850 * (0.45 + landVal.metroFactor * 0.85));
+  return { floors, landVal, appraised: Math.round(lotM2 * landVal.pricePerM2 + footprint * floors * buildRatePerFloorM2) };
+}
+function enrichParcel(p, job) {
+  const ring = p.rings[0];
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const q of ring) { if (q[0] < x0) x0 = q[0]; if (q[0] > x1) x1 = q[0]; if (q[1] < y0) y0 = q[1]; if (q[1] > y1) y1 = q[1]; }
+  const base = { kind: p.kind, ring, rings: p.rings, bb: [x0, y0, x1, y1], area: p.area, cLng: p.cLng, cLat: p.cLat, tierLabel: job.tier };
+  if (p.kind === 'lot') {
+    const bid = buildingIdForRing(p.fp);
+    const known = S.buildings.find(x => x.id === bid);
+    const ap = appraiseBuilding(p.cLng, p.cLat, p.fpArea, p.h, p.area);
+    return Object.assign(base, {
+      id: 'lot_' + bid, buildingId: bid, fp: p.fp, fpArea: p.fpArea, h: p.h, floors: ap.floors,
+      name: known ? known.name : (p.name || `Building lot ${Math.abs(Math.round(p.cLng * 1e5) + Math.round(p.cLat * 1e5)) % 900000 + 100000}`),
+      price: known ? known.appraised : ap.appraised, pricePerM2: ap.landVal.pricePerM2,
+      owner: known ? known.owner : null, owned: !!known && known.owner === S.player.name, isFarmland: false
+    });
+  }
+  const pid = `parcel_${Math.round(p.cLng * 100000)}_${Math.round(p.cLat * 100000)}`;
+  const saved = S.plots.find(sp => sp.id === pid);
+  const nearWater = job.waterPolys.length > 0 && job.waterPolys.some(w => { const r = w[0]; return r.some(q => Math.abs(q[0] - p.cLng) < 0.0022 && Math.abs(q[1] - p.cLat) < 0.0022); });
+  const val = estimateRealWorldLandValue(p.cLng, p.cLat, p.area, p.farm, nearWater, false, 'minor');
+  const numCode = Math.abs(Math.round(p.cLng * 100000) + Math.round(p.cLat * 100000)) % 900000 + 100000;
+  return Object.assign(base, {
+    id: pid, isFarmland: p.farm,
+    name: saved ? saved.name : (p.farm ? `Farmland Tract #${numCode}` : `Vacant Lot ${numCode}`),
+    pricePerM2: val.pricePerM2, price: saved && saved.owner ? saved.price : val.totalPrice, tierLabel: p.farm ? 'Agricultural Farmland' : job.tier,
+    owner: saved ? saved.owner : null, owned: saved ? saved.owner === S.player.name : false
+  });
+}
+
+// Show the surveyed lots for the cells in view
+function updateParcelDisplay() {
   if (!map || !map.getSource('cr-plot-grid')) return;
-  const vis = !!S.layers.plots && map.getZoom() >= 14.78;
-  for (const lid of ['cr-plot-grid-fill','cr-plot-grid-lines','cr-owned-plots-fill','cr-owned-plots-line']) {
+  const vis = !!S.layers.plots && map.getZoom() >= 14.78 && !S.ui.insideBuildingId;
+  for (const lid of ['cr-plot-grid-fill', 'cr-plot-grid-lines', 'cr-owned-plots-fill', 'cr-owned-plots-line']) {
     if (map.getLayer(lid)) map.setLayoutProperty(lid, 'visibility', S.layers.plots ? 'visible' : 'none');
   }
   if (!vis) {
-    ROAD_PARCELS = [];
-    map.getSource('cr-plot-grid').setData({ type:'FeatureCollection', features:[] });
-    if (map.getSource('cr-hover-plot')) map.getSource('cr-hover-plot').setData({ type:'FeatureCollection', features:[] });
+    if (ROAD_PARCELS.length || PARCEL.lastDisplayKey) {
+      ROAD_PARCELS = [];
+      PARCEL.lastDisplayKey = '';
+      map.getSource('cr-plot-grid').setData({ type: 'FeatureCollection', features: [] });
+      if (map.getSource('cr-hover-plot')) map.getSource('cr-hover-plot').setData({ type: 'FeatureCollection', features: [] });
+    }
     return;
   }
-  buildRoadBoundedParcels();
-  const features = ROAD_PARCELS.map(rp => ({
-    type: 'Feature',
-    properties: { id: rp.id, isFarmland: rp.isFarmland, owned: rp.owned },
-    geometry: { type: 'Polygon', coordinates: [rp.ring] }
-  }));
-  map.getSource('cr-plot-grid').setData({ type:'FeatureCollection', features });
+  const keys = (PARCEL.view || []).filter(k => PARCEL.cells.has(k));
+  const dkey = keys.join('|') + '#' + (PARCEL.ownerRev || 0);
+  if (dkey === PARCEL.lastDisplayKey) return;
+  PARCEL.lastDisplayKey = dkey;
+  ROAD_PARCELS = [];
+  for (const k of keys) for (const p of PARCEL.cells.get(k).parcels) ROAD_PARCELS.push(p);
+  map.getSource('cr-plot-grid').setData({
+    type: 'FeatureCollection',
+    features: ROAD_PARCELS.map(rp => ({ type: 'Feature', properties: { id: rp.id, kind: rp.kind, isFarmland: !!rp.isFarmland, owned: !!rp.owned }, geometry: { type: 'Polygon', coordinates: rp.rings } }))
+  });
+}
+// Ownership changed somewhere: refresh owner/price fields of the parcels already surveyed
+function refreshParcelOwners() {
+  for (const cell of PARCEL.cells.values()) {
+    for (const p of cell.parcels) {
+      if (p.kind === 'lot') {
+        const b = S.buildings.find(x => x.id === p.buildingId);
+        if (b) { p.owner = b.owner; p.owned = b.owner === S.player.name; p.price = b.appraised; if (b.name) p.name = b.name; }
+      } else {
+        const sp = S.plots.find(x => x.id === p.id);
+        p.owner = sp ? sp.owner : null; p.owned = !!sp && sp.owner === S.player.name;
+        if (sp && sp.owner) p.price = sp.price;
+      }
+    }
+  }
+  PARCEL.ownerRev = (PARCEL.ownerRev || 0) + 1;
+  updateParcelDisplay();
+}
+
+// Kept under its old name: layer toggles and purchases call this to refresh the land overlay
+function rebuildPlotGridOverlay() {
+  updateParcelDisplay();
+  planParcels();
+}
+
+function findParcelAt(lng, lat) {
+  for (const p of ROAD_PARCELS) {
+    if (lng < p.bb[0] || lng > p.bb[2] || lat < p.bb[1] || lat > p.bb[3]) continue;
+    if (pointInRing(lng, lat, p.ring) && !p.rings.slice(1).some(h => pointInRing(lng, lat, h))) return p;
+  }
+  return null;
+}
+// The lot whose building footprint contains a point (used when clicking a 3D building)
+function findLotByFootprint(lng, lat) {
+  for (const p of ROAD_PARCELS) {
+    if (p.kind !== 'lot' || lng < p.bb[0] || lng > p.bb[2] || lat < p.bb[1] || lat > p.bb[3]) continue;
+    if (pointInRing(lng, lat, p.fp)) return p;
+  }
+  return null;
+}
+function getOrCreateBuildingForLot(lot) {
+  return getOrCreateBuildingFromOSM({ geometry: { type: 'Polygon', coordinates: [lot.fp] }, properties: { render_height: lot.h, name: lot.name && !/^Building lot/.test(lot.name) ? lot.name : undefined } }, null, lot);
+}
+
+// ---- Old land that breaks the rules is refunded ----
+function refundLandPlot(p, why) {
+  const h = S.holdings.find(x => x.kind === 'land' && x.plotId === p.id);
+  let extra = 0;
+  if (h) {
+    for (const ex of h.extractors || []) extra += S.market[ex.goodId]?.ask || 0;
+    S.holdings.splice(S.holdings.indexOf(h), 1);
+  }
+  const total = (p.price || 0) + extra;
+  S.player.money += total;
+  const i = S.plots.indexOf(p);
+  if (i >= 0) S.plots.splice(i, 1);
+  toast(`Refunded ${fmtMoney(total)} for ${p.name}: ${why}.`, 'blue');
+  try { syncPlotsGeoJSON(); refreshParcelOwners(); refreshAllUI(); } catch {} // may run at start-up before the UI exists
+}
+function applyOwnedLandChecks(checks) {
+  for (const c of checks || []) {
+    const p = S.plots.find(x => x.id === c.id);
+    if (!p || p.owner !== S.player.name) continue;
+    if (c.bad > 0.06) refundLandPlot(p, 'under the new land rules it covers buildings, roads or water');
+    else p.landRulesOk = true;
+  }
+}
+// Runs once per save: size limits can be checked anywhere right away; buildings/roads/water are checked
+// the first time each plot's neighbourhood is surveyed.
+function migrateLandRules() {
+  if ((S.landRulesVersion || 0) >= 2) return;
+  S.landRulesVersion = 2;
+  S.plots = S.plots.filter(p => p.owner === S.player.name); // unsold parcels are re-surveyed under the new rules
+  for (const p of [...S.plots]) {
+    const rules = landRulesAt(p.lng, p.lat);
+    const cap = p.isFarmland ? LAND_CAPS.rural : rules.cap;
+    if ((p.area || 0) > cap * 1.05) refundLandPlot(p, `it is larger than the ${fmtAcres(cap)} limit for a single ${rules.tier.toLowerCase()} lot`);
+  }
 }
 
 function syncPlotsGeoJSON() {
   if (!map || !map.getSource('cr-owned-plots')) return;
+  const lotFeatures = S.buildings.filter(b => b.owner === S.player.name && b.lotRing).map(b => ({
+    type: 'Feature', properties: { id: b.id, owned: true }, geometry: { type: 'Polygon', coordinates: [b.lotRing] }
+  }));
   const features = S.plots.filter(p => p.owner === S.player.name || p.id === window._activePlotId).map(p => {
     let ring = p.ring;
     if (!ring) {
@@ -5483,11 +6248,11 @@ function syncPlotsGeoJSON() {
       geometry: { type: 'Polygon', coordinates: [ring] }
     };
   });
-  map.getSource('cr-owned-plots').setData({ type:'FeatureCollection', features });
+  map.getSource('cr-owned-plots').setData({ type:'FeatureCollection', features: features.concat(lotFeatures) });
 }
 
 function promoteRoadParcelToPlot(rp) {
-  let plot = S.plots.find(p => p.id === rp.id || pointInRing(rp.cLng, rp.cLat, p.ring || [[p.lng-0.0001,p.lat-0.0001],[p.lng+0.0001,p.lat-0.0001],[p.lng+0.0001,p.lat+0.0001],[p.lng-0.0001,p.lat+0.0001],[p.lng-0.0001,p.lat-0.0001]]));
+  let plot = S.plots.find(p => p.id === rp.id);
   if (!plot) {
     plot = {
       id: rp.id,
@@ -5502,7 +6267,7 @@ function promoteRoadParcelToPlot(rp) {
       price: rp.price,
       owner: rp.owner,
       ownerType: rp.owner ? 'npc' : 'for_sale',
-      surveyed: false,
+      surveyed: false, landRulesOk: true,
       deposits: { concrete:100, iron_ore: rp.isFarmland ? 25 : 55, coal:30, copper_ore:20 }
     };
     S.plots.push(plot);
@@ -5667,73 +6432,48 @@ function handleMapClick(e) {
     return;
   }
 
-  // 4. Check real OSM building footprints!
-  const indHover = findIndustrialSiteAt(e.lngLat.lng, e.lngLat.lat);
-  if (indHover) {
-    clearHover();
-    tip.innerHTML = `<strong>🏭 ${indHover.name}</strong><div style="color:var(--amber)">AI Industrial Super Center · ${indHover.capacityBpd.toLocaleString()} bpd</div><div style="color:var(--text-muted);margin-top:2px;">Refining Crude Oil → Gasoline, Diesel, Jet Fuel & Propane</div>`;
-    tip.style.left = Math.min(window.innerWidth - 265, e.point.x + 14) + 'px';
-    tip.style.top = Math.min(window.innerHeight - 100, e.point.y + 14) + 'px';
-    tip.style.display = 'block';
-    return;
-  }
-
+  // 4. Buildings: a building and the land under it are one deed (building + its lot)
   const bLayers = ['building-footprint', 'building-3d', 'building'].filter(id => map.getLayer(id));
   const bFeats = bLayers.length ? map.queryRenderedFeatures(e.point, { layers: bLayers }) : [];
   if (bFeats.length > 0) {
-    const b = getOrCreateBuildingFromOSM(bFeats[0], e.lngLat);
+    const fr = featRings(bFeats[0].geometry)[0];
+    const fc = fr ? [fr.reduce((s2, q) => s2 + q[0], 0) / fr.length, fr.reduce((s2, q) => s2 + q[1], 0) / fr.length] : [lng, lat];
+    const lot = findLotByFootprint(fc[0], fc[1]) || findLotByFootprint(lng, lat);
+    const b = lot ? getOrCreateBuildingForLot(lot) : getOrCreateBuildingFromOSM(bFeats[0], e.lngLat);
     openBuildingDeedPanel(b.id);
     return;
   }
 
-  // 5. Check Open Water -> not purchasable
+  // 5. Open water is never for sale
   if (map.getLayer('water') && map.queryRenderedFeatures(e.point, { layers:['water'] }).length > 0) {
-    toast('Open Water — Select land, farmland, or a building to purchase.', 'blue');
+    toast('Open water — lakes, rivers and the sea can\'t be bought.', 'blue');
     return;
   }
 
-  // 6. Check pre-existing saved/seed plots by exact polygon hit or proximity
+  // 6. Land you already own
   for (const p of S.plots) {
-    if (p.ring ? pointInRing(lng, lat, p.ring) : (Math.hypot(p.lng - lng, p.lat - lat) < (p.isFarmland ? 0.00055 : 0.00022))) {
-      openPlotPanel(p.id);
-      return;
-    }
+    if (p.owner === S.player.name && pointInRing(lng, lat, plotRingOf(p))) { openPlotPanel(p.id); return; }
   }
 
-  // 8. Check pre-existing Road-Bounded Parcels (rebuilding once if user clicked right after flyTo)
-  if (ROAD_PARCELS.length === 0 && map.getZoom() >= 14.78) rebuildPlotGridOverlay();
-  const rpHit = ROAD_PARCELS.find(rp => pointInRing(lng, lat, rp.ring));
-  if (rpHit) {
-    const plot = promoteRoadParcelToPlot(rpHit);
-    openPlotPanel(plot.id);
+  // 7. Surveyed lots: a building's yard opens that building's deed; vacant ground opens the land parcel
+  if (map.getZoom() >= 14.78) {
+    const hit = findParcelAt(lng, lat);
+    if (hit && hit.kind === 'lot') { openBuildingDeedPanel(getOrCreateBuildingForLot(hit).id); return; }
+    if (hit) { openPlotPanel(promoteRoadParcelToPlot(hit).id); return; }
+  }
+
+  // 8. Roads, rails and rivers are public right-of-way
+  const ptFeats = map.queryRenderedFeatures(e.point);
+  if (ptFeats.some(f => f.sourceLayer === 'transportation' || f.sourceLayer === 'waterway')) {
+    toast('Public right-of-way — roads, sidewalks, rails and waterways can\'t be bought.', 'blue');
     return;
   }
-
-  // Fallback notice if user clicked directly on a roadway corridor
-  const onRoad = allPtFeats.some(f => f.sourceLayer === 'transportation' || (f.layer?.id || '').startsWith('road_'));
-  if (onRoad) {
-    toast('Roadway border — click inside any parcel block to inspect or purchase land.', 'blue');
-    return;
+  if (map.getZoom() < 14.78) {
+    toast('Zoom in closer to see the lots for sale here.', 'blue');
+  } else {
+    toast('Surveying the lots here — try again in a moment.', 'blue');
+    planParcels();
   }
-
-  // Fallback parcel only if outside cached window
-  const isFarmland = allPtFeats.some(f => f.layer?.id === 'cr-farmland' || f.properties?.class === 'farmland');
-  const dLat = (isFarmland ? 110 : 32) / 111132.92;
-  const dLng = (isFarmland ? 110 : 32) / (111412.84 * Math.cos(lat * Math.PI / 180));
-  const ring = [[lng-dLng,lat-dLat],[lng+dLng,lat-dLat],[lng+dLng,lat+dLat],[lng-dLng,lat+dLat],[lng-dLng,lat-dLat]];
-  const area = Math.round(polygonAreaMeters2(ring));
-  const val = estimateRealWorldLandValue(lng, lat, area, isFarmland, false, false, 'minor');
-  const pid = `parcel_${Math.round(lng*1e5)}_${Math.round(lat*1e5)}`;
-  const plot = {
-    id: pid, name: isFarmland ? `Farmland Tract #${pid.slice(-6)}` : `Land Lot ${pid.slice(-6)}`,
-    hub: 'world', lng, lat, ring, area, isFarmland,
-    pricePerM2: val.pricePerM2, tierLabel: val.tierLabel, price: val.totalPrice,
-    owner: null, ownerType: 'for_sale', surveyed: false,
-    deposits: { concrete:100, iron_ore: isFarmland ? 25 : 55, coal:30, copper_ore:20 }
-  };
-  S.plots.push(plot);
-  syncPlotsGeoJSON();
-  openPlotPanel(plot.id);
 }
 
 function updateMapHoverTooltip(e) {
@@ -5767,7 +6507,6 @@ function updateMapHoverTooltip(e) {
   const bLayers = ['building-footprint', 'building-3d', 'building'].filter(id => map.getLayer(id));
   const bFeats = bLayers.length ? map.queryRenderedFeatures(e.point, { layers: bLayers }) : [];
   if (bFeats.length > 0) {
-    clearHover();
     const f = bFeats[0];
     const h = Number(f.properties?.render_height) || 14;
     const floors = Math.max(1, Math.round(h / 3.5));
@@ -5775,9 +6514,12 @@ function updateMapHoverTooltip(e) {
     const ring = geom.type === 'Polygon' ? geom.coordinates[0] : (geom.type === 'MultiPolygon' ? geom.coordinates[0][0] : null);
     const cLng = ring ? ring.reduce((a, p) => a + p[0], 0) / ring.length : e.lngLat.lng;
     const cLat = ring ? ring.reduce((a, p) => a + p[1], 0) / ring.length : e.lngLat.lat;
-    const hero = findHeroOrDynamicBuilding(cLng, cLat);
-    const name = hero ? hero.name : (f.properties?.name || 'OSM Real Building');
-    tip.innerHTML = `<strong>${name}</strong><div style="color:var(--text-muted)">${hero ? hero.type : 'Real Footprint'} · ${hero ? hero.floors : floors} floors</div><div style="color:var(--accent);margin-top:3px;">Click for Deed & 3D Interior</div>`;
+    const lot = findLotByFootprint(cLng, cLat) || findLotByFootprint(e.lngLat.lng, e.lngLat.lat);
+    const hero = (lot && S.buildings.find(x => x.id === lot.buildingId)) || findHeroOrDynamicBuilding(cLng, cLat);
+    const name = hero ? hero.name : (lot ? lot.name : (f.properties?.name || 'OSM Real Building'));
+    if (lot && map.getSource('cr-hover-plot')) map.getSource('cr-hover-plot').setData({ type: 'FeatureCollection', features: [{ type: 'Feature', geometry: { type: 'Polygon', coordinates: lot.rings } }] });
+    else clearHover();
+    tip.innerHTML = `<strong>${name}</strong><div style="color:var(--text-muted)">${hero ? hero.type : 'Real Footprint'} · ${hero ? hero.floors : floors} floors${lot ? ` · ${lot.area.toLocaleString()} m² lot` : ''}</div><div style="color:var(--accent);margin-top:3px;">${lot ? `Building + lot ${fmtShort(lot.price)} · ` : ''}Click for Deed & 3D Interior</div>`;
     tip.style.left = Math.min(window.innerWidth - 265, e.point.x + 14) + 'px';
     tip.style.top = Math.min(window.innerHeight - 100, e.point.y + 14) + 'px';
     tip.style.display = 'block';
@@ -5785,17 +6527,21 @@ function updateMapHoverTooltip(e) {
   }
 
   const { lng, lat } = e.lngLat;
-  const rp = map.getZoom() >= 14.78 ? ROAD_PARCELS.find(p => pointInRing(lng, lat, p.ring)) : null;
+  const rp = map.getZoom() >= 14.78 ? findParcelAt(lng, lat) : null;
   if (rp) {
     if (map.getSource('cr-hover-plot')) {
       map.getSource('cr-hover-plot').setData({
         type: 'FeatureCollection',
-        features: [{ type:'Feature', geometry:{ type:'Polygon', coordinates:[rp.ring] } }]
+        features: [{ type:'Feature', geometry:{ type:'Polygon', coordinates: rp.rings } }]
       });
     }
     const acres = (rp.area / 4046.86).toFixed(2);
-    tip.innerHTML = `<strong>${rp.isFarmland ? '🌾' : '📐'} ${rp.name}</strong>
-      <div style="color:var(--text-muted)">${rp.area.toLocaleString()} m² (${acres} ac) · $${rp.pricePerM2.toFixed(2)}/m²</div>
+    tip.innerHTML = rp.kind === 'lot'
+      ? `<strong>🏢 ${rp.name}</strong>
+      <div style="color:var(--text-muted)">Building lot · ${rp.area.toLocaleString()} m² (${acres} ac) · ${rp.floors} floors</div>
+      <div style="color:${rp.owned ? 'var(--amber)' : 'var(--green)'};margin-top:2px;">Building + lot ${fmtShort(rp.price)} · ${rp.owner || 'Private owner'}</div>`
+      : `<strong>${rp.isFarmland ? '🌾' : '📐'} ${rp.name}</strong>
+      <div style="color:var(--text-muted)">Vacant land · ${rp.area.toLocaleString()} m² (${acres} ac) · ${rp.pricePerM2.toFixed(2)}/m²</div>
       <div style="color:${rp.owned ? 'var(--amber)' : 'var(--green)'};margin-top:2px;">${fmtShort(rp.price)} · ${rp.owner || 'For Sale'} (${rp.tierLabel})</div>`;
     tip.style.left = Math.min(window.innerWidth - 275, e.point.x + 14) + 'px';
     tip.style.top = Math.min(window.innerHeight - 105, e.point.y + 14) + 'px';
@@ -6495,6 +7241,8 @@ function buyBuilding(bldgId) {
   b.owner = S.player.name; b.ownerType = 'player';
   S.holdings.push({ id:'bldg_'+b.id, kind:'building', name:b.name, buildingId:b.id, hub:b.hub, staff:0, maxStaff:10, incomePerMin:0 });
   builtFeatureIds.clear();
+  syncPlotsGeoJSON();
+  refreshParcelOwners();
   toast(`Purchased ${b.name} deed!`, 'green');
   openBuildingDeedPanel(b.id);
   refreshAllUI();
@@ -6503,12 +7251,15 @@ function buyBuilding(bldgId) {
 function buyLandPlot(plotId) {
   const p = S.plots.find(x => x.id === plotId);
   if (!p || p.owner === S.player.name) return;
+  const rules = landRulesAt(p.lng, p.lat), cap = p.isFarmland ? LAND_CAPS.rural : rules.cap;
+  if ((p.area || 0) > cap * 1.05) { toast(`Too large: a single lot here can be at most ${fmtAcres(cap)}.`, 'red'); return; }
   if (S.player.money < p.price) { toast(`Need ${fmtMoney(p.price - S.player.money)} more`, 'red'); return; }
   S.player.money -= p.price;
   p.owner = S.player.name; p.ownerType = 'player';
   S.holdings.push({ id:'land_'+p.id, kind:'land', name:p.name, plotId:p.id, hub:p.hub, staff:0, maxStaff:4, incomePerMin:0, stock:{}, extractors:[] });
+  p.landRulesOk = true;
   syncPlotsGeoJSON();
-  rebuildPlotGridOverlay();
+  refreshParcelOwners();
   toast(`Purchased ${p.name}!`, 'green');
   checkQuests();
   openPlotPanel(p.id);
@@ -6900,7 +7651,7 @@ function openPlotPanel(plotId) {
       </div>
       <div style="margin-top:8px;font-size:11px;color:var(--text-muted);">Units: ${(landH?.extractors||[]).map(e=>goodById(e.goodId).name).join(', ')||'None'}</div>
     ` : `<button class="btn ${p.owner?'':'btn-primary'}" style="width:100%;" ${p.owner||S.player.money<p.price?'disabled':''} onclick="buyLandPlot('${p.id}')">${p.owner?`Owned by ${p.owner}`:`Buy land · ${fmtMoney(p.price)}`}</button>
-         <div style="margin-top:7px;font-size:10px;color:var(--text-muted);text-align:center;">Buying several? Click contiguous road-bounded parcels around this block to assemble larger acreage.</div>`}
+         <div style="margin-top:7px;font-size:10px;color:var(--text-muted);text-align:center;">Want more? Buy the neighbouring vacant lots one by one. Land with a building on it is sold with the building, through its deed.</div>`}
   `;
   el.classList.add('open');
 }
@@ -7443,9 +8194,7 @@ function applyGraphicsAndVisualSettings(rebuild = false) {
     map.triggerRepaint();
   }
   if (rebuild && map && map.getZoom() >= 14.0 && buildingMeshGroup) {
-    disposeThreeGroupGeometries(buildingMeshGroup);
-    buildingChunkCache.clear();
-    rebuildVisibleThreeBuildingsAndRoads();
+    resetCityStream();
   }
   updatePerfTelemetryUI();
 }
@@ -7709,6 +8458,7 @@ window.addEventListener('keydown', e => {
   }
 });
 
+migrateLandRules();
 applyGraphicsAndVisualSettings();
 S.stockSummary = stockSummary;
 initRealWorldMap();
@@ -7717,7 +8467,7 @@ renderTicker();
 refreshAllUI();
 setInterval(() => {
   refreshAllUI();
-  if (map && map.getZoom() >= 13.8 && !S.ui.insideBuildingId) rebuildVisibleThreeBuildingsAndRoads();
+  if (STREAM.tilesChanged && map && map.getZoom() >= 14.78 && !S.ui.insideBuildingId) { STREAM.tilesChanged = false; requestCityStream(); }
 }, 1000);
 setInterval(() => saveState(true), 15000);
 requestAnimationFrame(animLoop);
