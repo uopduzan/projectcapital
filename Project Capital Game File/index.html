@@ -1,9 +1,12 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="clay">
+<html lang="en" data-theme="atlas">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>PROJECT CAPITAL — OpenStreetMap 3D World Simulator</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap" />
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.1.0/dist/maplibre-gl.css" />
 <script src="https://unpkg.com/maplibre-gl@5.1.0/dist/maplibre-gl.js"></script>
 <script src="https://unpkg.com/three@0.149.0/build/three.min.js"></script>
@@ -165,6 +168,64 @@
     --blur: 0px;
   }
 
+  html {
+    --accent-soft: rgba(59, 130, 246, 0.16);
+    --accent-ink: #60a5fa;
+  }
+  /* Atlas (default): light frosted glass over the map, ink text, one cobalt accent */
+  html[data-theme="atlas"] {
+    --bg-app: #0b1622;
+    --bg-panel: rgba(250, 251, 252, 0.86);
+    --bg-panel-solid: #f6f8fa;
+    --bg-card: #ffffff;
+    --bg-card-hover: #edf1f5;
+    --bg-input: rgba(21, 32, 43, 0.06);
+    --border: rgba(21, 32, 43, 0.10);
+    --border-strong: rgba(21, 32, 43, 0.22);
+    --text: #15202b;
+    --text-muted: #5b6b78;
+    --text-dim: #7d8b96;
+    --accent: #2a5bd7;
+    --accent-hover: #1f47b8;
+    --accent-soft: rgba(42, 91, 215, 0.12);
+    --accent-ink: #2a5bd7;
+    --green: #0f8a4f;
+    --green-bg: rgba(15, 138, 79, 0.12);
+    --red: #d93a3f;
+    --red-bg: rgba(217, 58, 63, 0.11);
+    --amber: #b86e00;
+    --amber-bg: rgba(245, 165, 36, 0.18);
+    --purple: #7c4ddb;
+    --radius: 18px;
+    --radius-sm: 12px;
+    --shadow: 0 6px 24px rgba(16, 30, 45, 0.18);
+    --font: Figtree, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --blur: 14px;
+  }
+  html[data-theme="atlas"] .panel { border-color: rgba(255, 255, 255, 0.7); backdrop-filter: blur(var(--blur)) saturate(1.3); -webkit-backdrop-filter: blur(var(--blur)) saturate(1.3); }
+  html[data-theme="atlas"] .card { border-color: var(--border); }
+  html[data-theme="atlas"] .btn-red { background: var(--red-bg); border-color: rgba(217, 58, 63, .35); color: #b42318; }
+  html[data-theme="atlas"] .btn-amber { background: #f5a524; color: #1b1300; }
+  html[data-theme="atlas"] .btn-green { background: #0f8a4f; }
+  html[data-theme="atlas"] .badge-x2 { background: #f5a524; }
+  html[data-theme="atlas"] .sim-speed-btn.paused.active { background: #f5a524; }
+  html[data-theme="atlas"] .loyal svg { fill: #f5a524; stroke: #f5a524; }
+  html[data-theme="atlas"] tr:hover td { background: rgba(21, 32, 43, 0.035); }
+  html[data-theme="atlas"] .cr-set-row { border-bottom-color: rgba(21, 32, 43, 0.07); }
+  html[data-theme="atlas"] .meter-track { background: #dfe5eb; }
+  html[data-theme="atlas"] #quest-tree-wrap { background: #eef2f6; }
+  html[data-theme="atlas"] .quest-node { background: #ffffff; border-color: #c5ced6; }
+  html[data-theme="atlas"] .quest-node.claimed { background: #e3f4ea; }
+  html[data-theme="atlas"] .quest-node-label { background: rgba(255, 255, 255, 0.92); color: var(--text); }
+  html[data-theme="atlas"] .live-pill { background: var(--green-bg); color: var(--green); }
+  html[data-theme="atlas"] .exp-pill { background: var(--accent-soft); color: var(--accent); }
+  html[data-theme="atlas"] .theme-mini { border-color: rgba(21, 32, 43, 0.12); }
+  html[data-theme="atlas"] .inv-qty { color: #b86e00; text-shadow: none; }
+  html[data-theme="atlas"] .kbd { background: #fff; }
+  html[data-theme="atlas"] #modal-backdrop { background: rgba(11, 22, 34, 0.38); }
+  html[data-theme="atlas"] ::-webkit-scrollbar-thumb { background: rgba(21, 32, 43, 0.2); }
+  html[data-theme="atlas"] .toast { background: rgba(250, 251, 252, 0.96); }
+
   * { box-sizing: border-box; user-select: none; }
   input, textarea, select { user-select: text; }
   html, body {
@@ -238,123 +299,8 @@
   }
   .input:focus, select:focus { border-color: var(--accent); }
 
-  /* Top Bar */
-  #top-bar {
-    position: fixed; top: 0; left: 0; right: 0; height: 52px;
-    background: var(--bg-panel); backdrop-filter: blur(var(--blur));
-    border-bottom: 1px solid var(--border);
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 0 14px; gap: 10px; z-index: 30;
-  }
-  .brand {
-    font-weight: 900; font-size: 17px; letter-spacing: 0.06em;
-    background: linear-gradient(90deg, #60a5fa, #a78bfa, #818cf8);
-    -webkit-background-clip: text; -webkit-text-fill-color: transparent;
-    cursor: pointer; white-space: nowrap;
-  }
-  .stat-block { display: flex; flex-direction: column; line-height: 1.1; }
-  .stat-label { font-size: 10px; color: var(--text-muted); text-transform: uppercase; letter-spacing: .04em; }
-  .stat-val { font-size: 15px; font-weight: 800; font-variant-numeric: tabular-nums; }
-  .money-val { color: var(--green); font-size: 17px; }
-  .rate-val { font-size: 12px; font-weight: 600; color: var(--text-muted); font-variant-numeric: tabular-nums; }
-  .rate-val.pos { color: var(--green); }
-  .rate-val.neg { color: var(--red); }
-
-  .top-left { display: flex; align-items: center; gap: 14px; min-width: 0; flex-shrink: 0; }
-  .top-center { display: flex; align-items: center; gap: 8px; flex: 1; max-width: 480px; position: relative; }
-  .top-right { display: flex; align-items: center; gap: 6px; }
-  #hud-location-pill { white-space: nowrap; }
-
-  #search-places-wrap { position: relative; flex: 1; min-width: 150px; }
-  #search-places { width: 100%; padding-left: 30px; }
-  #search-results {
-    position: absolute; top: 100%; left: 0; right: 0; margin-top: 6px;
-    max-height: 320px; overflow-y: auto; z-index: 60; display: none;
-  }
-  #search-results.open { display: block; }
-  .search-item {
-    padding: 8px 12px; cursor: pointer; display: flex; justify-content: space-between; align-items: center;
-    border-bottom: 1px solid var(--border); gap: 8px;
-  }
-  .search-item:hover { background: var(--bg-card-hover); }
-
-  @media (max-width: 1080px) {
-    #hud-location-pill { display: none; }
-    .top-left { gap: 10px; }
-    #top-bar { gap: 8px; padding: 0 10px; }
-  }
-
-  .sim-strip {
-    display: inline-flex; align-items: center; gap: 3px; padding: 3px;
-    background: var(--bg-input); border: 1px solid var(--border); border-radius: var(--radius-sm);
-  }
-  .sim-speed-btn {
-    padding: 4px 7px; border: none; background: transparent; color: var(--text-muted);
-    font-size: 11px; font-weight: 700; border-radius: 5px; cursor: pointer;
-  }
-  .sim-speed-btn.active { background: var(--accent); color: #fff; }
-  .sim-speed-btn.paused.active { background: var(--amber); color: #111; }
-
-  .badge-pill {
-    position: absolute; top: -4px; right: -4px; min-width: 16px; height: 16px; padding: 0 4px;
-    border-radius: 999px; background: var(--accent); color: #fff; font-size: 10px; font-weight: 800;
-    display: flex; align-items: center; justify-content: center;
-  }
-  .badge-x2 {
-    position: absolute; bottom: -4px; right: -4px; padding: 1px 4px; border-radius: 4px;
-    background: var(--amber); color: #111; font-size: 9px; font-weight: 900;
-  }
-
-  #zoom-hint-pill {
-    position: fixed; top: 62px; left: 50%; transform: translateX(-50%);
-    padding: 6px 14px; font-size: 12px; color: var(--text-muted); z-index: 20;
-    display: flex; align-items: center; gap: 10px; white-space: nowrap;
-    max-width: calc(100vw - 380px);
-  }
-  #zoom-hint-text { overflow: hidden; text-overflow: ellipsis; }
-  #building-topbar {
-    position: fixed; top: 62px; left: 50%; transform: translateX(-50%);
-    padding: 6px 12px; display: none; align-items: center; gap: 8px; z-index: 26;
-    max-width: calc(100vw - 24px); white-space: nowrap;
-  }
-  #building-topbar.open { display: flex; }
-
-  #right-menu {
-    position: fixed; top: 62px; right: 14px; width: 175px; padding: 6px; z-index: 28;
-    display: flex; flex-direction: column; gap: 2px;
-  }
-  #right-menu.collapsed { display: none; }
-  .menu-item {
-    display: flex; align-items: center; gap: 9px; padding: 8px 10px; border-radius: 7px;
-    color: var(--text-muted); cursor: pointer; font-weight: 600; font-size: 12px; border: none; background: transparent; text-align: left;
-  }
-  .menu-item:hover { background: var(--bg-card-hover); color: var(--text); }
-  .menu-item.active { background: rgba(59, 130, 246, 0.16); color: #60a5fa; }
-
-  #layers-drawer {
-    position: fixed; top: 106px; right: 198px; width: 196px; padding: 8px; z-index: 27;
-  }
-  .layers-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; margin: 6px 0; }
-  .layer-btn {
-    height: 34px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg-card);
-    color: var(--text-muted); cursor: pointer; display: flex; align-items: center; justify-content: center; font-size: 14px;
-  }
-  .layer-btn.on { border-color: rgba(59, 130, 246, 0.55); color: var(--text); background: rgba(59, 130, 246, 0.14); }
-
-  #side-tool-panel {
-    position: fixed; top: 295px; right: 14px; width: 288px; max-height: calc(100vh - 390px);
-    overflow-y: auto; padding: 12px; z-index: 25; display: none;
-  }
-  #side-tool-panel.open { display: block; }
-  #left-tool-panel {
-    position: fixed; top: 110px; left: 14px; width: 330px; max-height: calc(100vh - 185px);
-    overflow-y: auto; padding: 14px; z-index: 26; display: none;
-  }
-  #left-tool-panel.with-rail { left: 98px; top: 112px; width: 310px; }
-  #left-tool-panel.open { display: block; }
-
   #room-left-rail {
-    position: fixed; top: 112px; left: 14px; width: 76px; padding: 8px 6px; z-index: 27;
+    position: fixed; top: 84px; left: 20px; width: 76px; padding: 8px 6px; z-index: 27;
     display: none; flex-direction: column; gap: 6px; align-items: center;
   }
   #room-left-rail.open { display: flex; }
@@ -364,70 +310,240 @@
     display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 10px; font-weight: 600;
   }
   .rail-btn:hover { background: var(--bg-card-hover); color: var(--text); }
-  .rail-btn.active { background: rgba(59, 130, 246, 0.18); border-color: rgba(59, 130, 246, 0.45); color: #93c5fd; }
+  .rail-btn.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink); }
 
+  /* ---------- ATLAS LAYOUT: the map is the game; controls float as small islands at the edges ---------- */
+  svg.i { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  .num { font-variant-numeric: tabular-nums; }
+  .ib {
+    width: 36px; height: 36px; border-radius: 50%; border: none; background: transparent; color: var(--text-muted);
+    display: grid; place-items: center; cursor: pointer; position: relative; flex: none;
+  }
+  .ib:hover { background: var(--bg-card-hover); color: var(--text); }
+  .ib:focus-visible, .dock-btn:focus-visible, .menu-item:focus-visible, .sim-speed-btn:focus-visible, #markets-chip:focus-visible,
+  .btn:focus-visible, .crumb:focus-visible, .brand-mark:focus-visible, #capsule-avatar:focus-visible, .tick-row:focus-visible {
+    outline: 2px solid var(--accent); outline-offset: 2px;
+  }
+
+  /* Top: where you are, search, your money */
+  #top-bar {
+    position: fixed; top: 20px; left: 20px; right: 20px; height: 48px; z-index: 30;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; pointer-events: none;
+  }
+  #top-bar > * { pointer-events: auto; }
+  .isl { height: 48px; border-radius: 24px; display: flex; align-items: center; }
+  .isl-where { gap: 10px; padding: 0 16px 0 7px; flex-shrink: 0; min-width: 0; }
+  .brand-mark {
+    width: 34px; height: 34px; border-radius: 50%; border: none; flex: none; cursor: pointer;
+    background: var(--text); color: var(--bg-panel-solid); font: 700 12.5px var(--font); letter-spacing: .04em;
+  }
+  .crumb {
+    border: none; background: none; cursor: pointer; white-space: nowrap; padding: 4px 2px;
+    font: 500 14px var(--font); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; max-width: 300px;
+  }
+  .crumb b { color: var(--text); font-weight: 600; }
+  .top-center { position: absolute; left: 50%; transform: translateX(-50%); width: clamp(220px, calc(100vw - 800px), 440px); }
+  #search-places-wrap {
+    position: relative; height: 48px; border-radius: 24px; display: flex; align-items: center; gap: 10px; padding: 0 18px;
+    color: var(--text-muted);
+  }
+  #search-places {
+    flex: 1; min-width: 0; border: none; background: transparent; outline: none; padding: 0;
+    color: var(--text); font: 400 15px var(--font);
+  }
+  #search-places::placeholder { color: var(--text-muted); }
+  #search-places-wrap:focus-within { box-shadow: var(--shadow), 0 0 0 2px var(--accent); }
+  #search-results {
+    position: absolute; top: calc(100% + 8px); left: 0; right: 0; max-height: 340px; overflow-y: auto;
+    z-index: 60; display: none; border-radius: 16px; padding: 6px;
+  }
+  #search-results.open { display: block; }
+  .search-item {
+    padding: 9px 12px; cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    border-radius: 10px; font-size: 13px; color: var(--text);
+  }
+  .search-item:hover { background: var(--bg-card-hover); }
+  .isl-acct { gap: 2px; padding: 0 6px 0 18px; flex-shrink: 0; }
+  .cash { display: flex; flex-direction: column; line-height: 1.12; margin-right: 8px; }
+  .money-val { font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--text); }
+  .rate-val { font-size: 12px; font-weight: 600; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+  .rate-val.pos { color: var(--green); }
+  .rate-val.neg { color: var(--red); }
+  .loyal {
+    display: flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px; margin-right: 2px;
+    border-left: 1px solid var(--border); font-weight: 600; font-size: 14px; color: var(--text); font-variant-numeric: tabular-nums;
+  }
+  .loyal svg { width: 16px; height: 16px; fill: var(--amber); stroke: var(--amber); }
+  .badge-pill {
+    position: absolute; top: 1px; right: 0; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 999px;
+    background: #e5484d; color: #fff; font-size: 10px; font-weight: 700;
+    display: flex; align-items: center; justify-content: center; border: 2px solid var(--bg-panel-solid);
+  }
+  .badge-x2 {
+    position: absolute; bottom: -1px; right: -5px; padding: 0 4px; border-radius: 6px;
+    background: var(--amber); color: #1b1300; font-size: 9px; font-weight: 800; line-height: 14px;
+  }
+
+  #zoom-hint-pill {
+    position: fixed; top: 78px; left: 50%; transform: translateX(-50%); z-index: 20;
+    padding: 5px 12px; border-radius: 14px; font-size: 12px; color: var(--text-muted);
+    white-space: nowrap; max-width: calc(100vw - 220px); overflow: hidden; text-overflow: ellipsis;
+  }
+  #building-topbar {
+    position: fixed; top: 80px; left: 50%; transform: translateX(-50%);
+    padding: 6px 12px; display: none; align-items: center; gap: 8px; z-index: 26;
+    max-width: calc(100vw - 24px); white-space: nowrap; border-radius: 18px;
+  }
+  #building-topbar.open { display: flex; }
+
+  /* Right: map tools rail, labels on hover */
+  #right-menu {
+    position: fixed; right: 20px; top: 50%; transform: translateY(-50%); z-index: 28;
+    border-radius: 26px; padding: 7px; display: flex; flex-direction: column; gap: 3px;
+  }
+  #right-menu.collapsed { display: none; }
+  .menu-item {
+    width: 40px; height: 40px; border-radius: 50%; border: none; background: transparent; color: var(--text-muted);
+    display: grid; place-items: center; cursor: pointer; position: relative;
+  }
+  .menu-item:hover { background: var(--bg-card-hover); color: var(--text); }
+  .menu-item.active { background: var(--text); color: var(--bg-panel-solid); }
+  .rail-sep { height: 1px; margin: 3px 8px; background: var(--border); }
+  #right-menu [data-tip]:hover::after, #right-menu [data-tip]:focus-visible::after {
+    content: attr(data-tip); position: absolute; right: calc(100% + 14px); top: 50%; transform: translateY(-50%);
+    background: var(--text); color: var(--bg-panel-solid); font: 500 13px var(--font);
+    padding: 6px 10px; border-radius: 8px; white-space: nowrap; pointer-events: none;
+  }
+  #layers-drawer { position: fixed; top: 50%; right: 84px; transform: translateY(-50%); width: 228px; padding: 12px; z-index: 27; border-radius: 18px; }
+  .layers-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; margin: 6px 0; }
+  .layer-btn {
+    height: 36px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg-card);
+    color: var(--text-muted); cursor: pointer; display: flex; align-items: center; justify-content: center; font-size: 14px;
+  }
+  .layer-btn.on { border-color: var(--accent); color: var(--text); background: var(--accent-soft); }
+
+  /* Panels */
+  #side-tool-panel {
+    position: fixed; top: 84px; right: 84px; width: 300px; max-height: calc(100vh - 190px);
+    overflow-y: auto; padding: 14px; z-index: 25; display: none; border-radius: 18px;
+  }
+  #side-tool-panel.open { display: block; }
+  #left-tool-panel {
+    position: fixed; top: 84px; left: 20px; width: 360px; max-height: calc(100vh - 190px);
+    overflow-y: auto; padding: 18px; z-index: 26; display: none; border-radius: 20px;
+  }
+  #left-tool-panel.with-rail { left: 104px; width: 320px; }
+  #left-tool-panel.open { display: block; }
+  /* A deed pops out of the building it describes: a ring on the building, a line to the card */
+  #panel-ring {
+    position: fixed; width: 56px; height: 56px; margin: -28px 0 0 -28px; border-radius: 50%; z-index: 25; display: none;
+    pointer-events: none; border: 3px solid #fff; box-shadow: 0 0 0 3px var(--accent), 0 0 22px var(--accent);
+  }
+  #panel-lead {
+    position: fixed; height: 2px; background: #fff; transform-origin: 0 50%; z-index: 25; display: none; pointer-events: none;
+    box-shadow: 0 0 0 1px rgba(21, 32, 43, .22);
+  }
+  .deed-head { display: flex; align-items: flex-start; gap: 12px; }
+  .deed-head .ib { margin: -6px -8px 0 auto; }
+  .deed-title { margin: 0; font-size: 21px; font-weight: 700; line-height: 1.15; }
+  .deed-sub { font-size: 13px; color: var(--text-muted); margin-top: 3px; }
+  .deed-price { margin-top: 14px; font-size: 30px; font-weight: 700; letter-spacing: -.4px; font-variant-numeric: tabular-nums; }
+  .deed-price small { font-size: 13px; font-weight: 500; color: var(--text-muted); margin-left: 6px; letter-spacing: 0; }
+  .deed-stats {
+    display: grid; grid-template-columns: repeat(4, 1fr); margin-top: 12px;
+    border-top: 1px solid var(--border); border-bottom: 1px solid var(--border);
+  }
+  .deed-stats.three { grid-template-columns: repeat(3, 1fr); }
+  .deed-stats > div { padding: 10px 0; min-width: 0; }
+  .deed-stats > div + div { padding-left: 10px; border-left: 1px solid var(--border); }
+  .deed-stats b { display: block; font-size: 15px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+  .deed-stats span { font-size: 12px; color: var(--text-muted); }
+  .deed-owner { display: flex; align-items: center; gap: 10px; margin-top: 14px; font-size: 14px; }
+  .deed-owner .av {
+    width: 32px; height: 32px; border-radius: 50%; background: var(--bg-card-hover); flex: none;
+    display: grid; place-items: center; font-size: 12px; font-weight: 700; color: var(--text-muted);
+  }
+  .deed-owner span { display: block; font-size: 12.5px; color: var(--text-muted); }
+  .deed-acts { display: flex; gap: 8px; margin-top: 16px; }
+  .deed-acts .btn { flex: 1; height: 42px; border-radius: 12px; font-size: 14px; }
+  .deed-hint { margin: 10px 0 0; font-size: 12.5px; color: var(--text-muted); text-align: center; }
+  .deed-note { margin-top: 12px; padding: 9px 12px; border-radius: 12px; background: var(--amber-bg); font-size: 12.5px; }
+  .deed-chips { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 12px; }
+  .deed-chips > div { padding: 7px 8px; border-radius: 10px; background: var(--bg-card-hover); font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .deed-build { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; }
+
+  /* Bottom: time, your tools, markets */
+  #time-island {
+    position: fixed; left: 20px; bottom: 22px; height: 48px; border-radius: 24px; z-index: 24;
+    display: flex; align-items: center; gap: 2px; padding: 0 6px;
+  }
+  .clock { font-size: 14px; font-weight: 600; padding: 0 10px; font-variant-numeric: tabular-nums; color: var(--text); }
+  .sim-speed-btn {
+    height: 36px; min-width: 40px; padding: 0 10px; border: none; border-radius: 18px; background: transparent;
+    color: var(--text-muted); font: 600 13px var(--font); cursor: pointer; display: grid; place-items: center;
+  }
+  .sim-speed-btn:hover { background: var(--bg-card-hover); color: var(--text); }
+  .sim-speed-btn.active { background: var(--text); color: var(--bg-panel-solid); }
+  .sim-speed-btn.paused.active { background: var(--amber); color: #1b1300; }
+  .sim-speed-btn svg { width: 16px; height: 16px; }
   #bottom-dock {
-    position: fixed; bottom: 44px; left: 50%; transform: translateX(-50%);
-    display: flex; align-items: flex-end; gap: 10px; z-index: 24;
+    position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); z-index: 24;
+    border-radius: 22px; display: flex; align-items: center; gap: 2px; padding: 6px 10px;
   }
   .dock-btn {
-    width: 46px; height: 46px; border-radius: 11px;
-    background: var(--bg-panel); backdrop-filter: blur(var(--blur));
-    border: 1px solid var(--border-strong); color: var(--text);
-    display: flex; align-items: center; justify-content: center; font-size: 19px;
-    cursor: pointer; position: relative; box-shadow: var(--shadow);
-    transition: transform .12s, border-color .12s;
+    width: 74px; padding: 6px 0 5px; border: none; border-radius: 14px; background: transparent; color: var(--text-muted);
+    display: flex; flex-direction: column; align-items: center; gap: 4px; font: 500 12px var(--font); cursor: pointer;
   }
-  .dock-btn:hover { transform: translateY(-3px); border-color: var(--accent); }
-  .dock-btn .dock-tip {
-    position: absolute; bottom: 54px; left: 50%; transform: translateX(-50%);
-    background: #111318; color: #fff; padding: 3px 8px; border-radius: 5px; font-size: 11px;
-    white-space: nowrap; opacity: 0; pointer-events: none; border: 1px solid var(--border);
-  }
-  .dock-btn:hover .dock-tip { opacity: 1; }
-
+  .dock-btn svg { width: 22px; height: 22px; }
+  .dock-btn:hover { background: var(--bg-card-hover); color: var(--text); }
   #capsule-avatar {
-    width: 42px; height: 78px; display: flex; flex-direction: column; align-items: center; gap: 3px;
-    cursor: pointer; transition: transform .15s; filter: drop-shadow(0 6px 12px rgba(0,0,0,.65));
+    width: 52px; height: 52px; border-radius: 50%; border: none; margin: 0 10px; flex: none; cursor: pointer;
+    background: linear-gradient(160deg, #3a6ff0, #1f47b8); color: #fff; display: grid; place-items: center;
+    box-shadow: 0 0 0 4px rgba(42, 91, 215, .2); transition: transform .15s;
   }
   #capsule-avatar:hover { transform: scale(1.06); }
-  .cap-head {
-    width: 28px; height: 28px; border-radius: 50%;
-    background: radial-gradient(circle at 35% 30%, #efe6d5, #a89984);
-    border: 2px solid #0a0a0c;
+  #capsule-avatar svg { width: 26px; height: 26px; }
+  #markets-chip {
+    position: fixed; right: 20px; bottom: 22px; height: 48px; border-radius: 24px; z-index: 24;
+    display: flex; align-items: center; gap: 10px; padding: 0 18px; font: 500 14px var(--font); color: var(--text); cursor: pointer;
   }
-  .cap-body {
-    width: 30px; height: 44px; border-radius: 15px;
-    background: linear-gradient(135deg, #4b74d9, #24459c);
-    border: 2px solid #0a0a0c;
+  #markets-sum { font-weight: 600; font-variant-numeric: tabular-nums; }
+  #markets-sum.up { color: var(--green); }
+  #markets-sum.down { color: var(--red); }
+  #ticker-bar {
+    position: fixed; right: 20px; bottom: 80px; width: 330px; max-height: min(440px, calc(100vh - 200px)); overflow-y: auto;
+    border-radius: 18px; padding: 8px; z-index: 29; display: none;
   }
+  #ticker-bar.open { display: block; }
+  .mk-head { display: flex; justify-content: space-between; align-items: center; padding: 2px 4px 6px 8px; font-weight: 700; font-size: 14px; }
+  .tick-row {
+    width: 100%; display: grid; grid-template-columns: 1fr auto 62px; gap: 10px; align-items: center; padding: 8px;
+    border: none; background: transparent; border-radius: 10px; color: var(--text); font: 500 13px var(--font);
+    text-align: left; cursor: pointer; font-variant-numeric: tabular-nums;
+  }
+  .tick-row:hover { background: var(--bg-card-hover); }
+  .tick-row .c { text-align: right; font-weight: 600; }
 
   #fps-pill {
-    position: fixed; bottom: 44px; left: 14px; padding: 5px 10px;
-    font-size: 11px; font-weight: 700; font-family: var(--mono); z-index: 25;
+    position: fixed; bottom: 80px; left: 20px; padding: 4px 10px; border-radius: 12px; z-index: 25;
+    font-size: 11px; font-weight: 600; color: var(--text-muted); cursor: pointer; font-variant-numeric: tabular-nums;
   }
   #osm-attrib {
-    position: fixed; bottom: 38px; right: 14px; padding: 4px 10px;
-    font-size: 10px; color: var(--text-muted); z-index: 22;
+    position: fixed; bottom: 3px; right: 20px; z-index: 22; padding: 0; max-width: 62vw;
+    font-size: 10px; color: rgba(255, 255, 255, .92); text-shadow: 0 1px 2px rgba(0, 0, 0, .7);
+    background: none; border: none; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
-
-  #ticker-bar {
-    position: fixed; bottom: 0; left: 0; right: 0; height: 32px;
-    background: var(--bg-panel-solid); border-top: 1px solid var(--border);
-    overflow: hidden; display: flex; align-items: center; z-index: 29;
+  @media (max-width: 1180px) {
+    .crumb { max-width: 150px; }
+    .dock-btn { width: 62px; font-size: 11px; }
   }
-  #ticker-track {
-    display: flex; align-items: center; gap: 18px; white-space: nowrap;
-    padding-left: 16px; animation: tickerScroll 48s linear infinite;
+  @media (max-width: 1000px) {
+    .dock-btn span { display: none; }
+    .dock-btn { width: 44px; }
+    .loyal, .mk-l { display: none; }
+    .top-center { width: 180px; }
   }
-  #ticker-bar:hover #ticker-track { animation-play-state: paused; }
-  @keyframes tickerScroll { 0% { transform: translateX(0); } 100% { transform: translateX(-50%); } }
-  .tick-chip {
-    display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px;
-    background: var(--bg-card); border: 1px solid var(--border); border-radius: 5px;
-    font-size: 11px; cursor: pointer;
-  }
-  .tick-chip:hover { border-color: var(--accent); }
 
   #modal-backdrop {
     position: fixed; inset: 0; background: rgba(0, 0, 0, 0.56);
@@ -463,10 +579,10 @@
   .tag-green { background: var(--green-bg); color: var(--green); border-color: rgba(34,197,94,.3); }
   .tag-red { background: var(--red-bg); color: var(--red); border-color: rgba(239,68,68,.3); }
   .tag-amber { background: var(--amber-bg); color: var(--amber); border-color: rgba(245,158,11,.35); }
-  .tag-blue { background: rgba(59,130,246,.16); color: #60a5fa; border-color: rgba(59,130,246,.35); }
+  .tag-blue { background: var(--accent-soft); color: var(--accent-ink); border-color: var(--accent-soft); }
 
   #toast-stack {
-    position: fixed; top: 108px; left: 50%; transform: translateX(-50%);
+    position: fixed; top: 84px; left: 50%; transform: translateX(-50%);
     display: flex; flex-direction: column; gap: 6px; z-index: 80; pointer-events: none;
   }
   .toast {
@@ -478,11 +594,11 @@
   @keyframes fadeSlide { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: translateY(0); } }
 
   #hover-tooltip { position: fixed; z-index: 90; pointer-events: none; display: none; padding: 8px 11px; max-width: 260px; font-size: 12px; }
-  #unhide-banner { position: fixed; bottom: 44px; left: 50%; transform: translateX(-50%); padding: 8px 16px; display: none; cursor: pointer; z-index: 40; font-weight: 600; }
+  #unhide-banner { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); padding: 8px 16px; display: none; cursor: pointer; z-index: 40; font-weight: 600; }
   .hud-layer.ui-hidden #unhide-banner { display: block; }
 
   #bottom-controls-bar {
-    position: fixed; bottom: 44px; left: 50%; transform: translateX(-50%);
+    position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%);
     padding: 7px 14px; font-size: 11px; color: var(--text-muted);
     display: none; align-items: center; gap: 10px; z-index: 26;
   }
@@ -530,11 +646,11 @@
   .auc-thumb { height: 106px; position: relative; background: linear-gradient(135deg, #8da43c, #556b26); overflow: hidden; display: flex; align-items: center; justify-content: center; }
   .ob-row { display: flex; justify-content: space-between; font-family: var(--mono); font-size: 11px; padding: 2px 6px; border-radius: 3px; position: relative; }
   #region-legend-pill {
-    position: fixed; bottom: 132px; right: 14px; width: 228px; padding: 8px 10px; z-index: 24; display: none;
+    position: fixed; bottom: 80px; right: 20px; width: 240px; padding: 8px 10px; z-index: 24; display: none;
   }
   #region-legend-pill.open { display: block; }
   #perf-overlay-card {
-    position: fixed; bottom: 80px; left: 14px; width: 250px; padding: 9px 11px; z-index: 25; display: none; font-family: var(--mono); font-size: 10px;
+    position: fixed; bottom: 116px; left: 20px; width: 250px; padding: 9px 11px; z-index: 25; display: none; font-family: var(--mono); font-size: 10px;
   }
   #perf-overlay-card.open { display: block; }
   .quest-node.ready { border-color: var(--amber); box-shadow: 0 0 16px rgba(245,158,11,.45); }
@@ -556,60 +672,69 @@
 <canvas id="fx-canvas"></canvas>
 <canvas id="interior-canvas"></canvas>
 
+<!-- Interface icons (line style, drawn at 24px) -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M9 5v14M15 5v14"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></symbol>
+  <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5 21V4M5 4h11l-2 4 2 4H5"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3.5 2.6 5.3 5.9.8-4.3 4.1 1 5.8L12 16.8l-5.2 2.7 1-5.8-4.3-4.1 5.9-.8z"/></symbol>
+  <symbol id="i-building" viewBox="0 0 24 24"><path d="M4 21V5l8-3v19M12 8l8 3v10M2 21h20M8 8h.01M8 12h.01M8 16h.01M16 14h.01M16 18h.01"/></symbol>
+  <symbol id="i-brief" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M3 13h18"/></symbol>
+  <symbol id="i-bag" viewBox="0 0 24 24"><path d="M5 8h14l-1.2 12.1a1 1 0 0 1-1 .9H7.2a1 1 0 0 1-1-.9z"/><path d="M9 10V7a3 3 0 0 1 6 0v3"/></symbol>
+  <symbol id="i-boxes" viewBox="0 0 24 24"><rect x="3" y="12.5" width="8" height="8" rx="1"/><rect x="13" y="12.5" width="8" height="8" rx="1"/><rect x="8" y="3.5" width="8" height="8" rx="1"/></symbol>
+  <symbol id="i-person" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 14a6 6 0 0 1 3.5 6"/></symbol>
+  <symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 20h18M6 16l4-5 4 3 5-7"/></symbol>
+  <symbol id="i-plane" viewBox="0 0 24 24"><path d="M21 15l-8-4V5a1.5 1.5 0 0 0-3 0v6l-8 4v2l8-2v4l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-4l8 2z"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/></symbol>
+  <symbol id="i-map" viewBox="0 0 24 24"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2z"/><path d="M9 4v14M15 6v14"/></symbol>
+  <symbol id="i-truck" viewBox="0 0 24 24"><path d="M2 6h12v10H2zM14 10h4l3 3v3h-7z"/><circle cx="6" cy="18" r="2"/><circle cx="17" cy="18" r="2"/></symbol>
+  <symbol id="i-store" viewBox="0 0 24 24"><path d="M3 9l2-5h14l2 5M3 9h18v1.5a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0zM5 13v8h14v-8"/></symbol>
+  <symbol id="i-radar" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.5"/><path d="m12 12 6-6"/></symbol>
+  <symbol id="i-gavel" viewBox="0 0 24 24"><path d="m14 4 6 6M8.5 9.5l6 6M11 7l-4 4 6 6 4-4zM9 14l-6 6"/></symbol>
+  <symbol id="i-bulb" viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z"/></symbol>
+  <symbol id="i-door" viewBox="0 0 24 24"><path d="M5 21V4a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v17M3 21h18M15 12h.01"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m10.8 12.2 8.2-8.2M16 7l2 2M14 9l2 2"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
+</svg>
+
 <div id="hud-layer" class="hud-layer">
-  <!-- TOP BAR -->
-  <div id="top-bar" class="ptr">
-    <div class="top-left">
-      <div class="brand" onclick="flyToGlobe()" title="Zoom to Globe Overview">PROJECT CAPITAL</div>
-      <div class="stat-block" title="Earned from quests & milestones">
-        <span class="stat-label">Loyalty</span>
-        <span class="stat-val" id="hud-loyalty">28</span>
-      </div>
-      <div class="stat-block">
-        <span class="stat-label">Money (Checking)</span>
-        <div style="display:flex;align-items:baseline;gap:8px;">
-          <span class="stat-val money-val" id="hud-money">$1,077.60</span>
-          <span class="rate-val" id="hud-rate">$0.00/min</span>
-        </div>
-      </div>
-      <div id="hud-location-pill" class="tag tag-blue" style="cursor:pointer;" onclick="openModal('fasttravel')">Earth · Globe</div>
+  <!-- TOP: where you are · search · your money -->
+  <div id="top-bar">
+    <div class="isl isl-where panel">
+      <button class="brand-mark" onclick="flyToGlobe()" title="Project Capital: back to the globe" aria-label="Back to the globe">PC</button>
+      <button id="hud-location-pill" class="crumb" onclick="openModal('fasttravel')" title="Fast travel">Earth</button>
     </div>
 
     <div class="top-center">
-      <div id="search-places-wrap">
-        <span style="position:absolute;left:10px;top:50%;transform:translateY(-50%);color:var(--text-muted);pointer-events:none;">🔍</span>
-        <input id="search-places" class="input" placeholder="Search ANY real place, street, or building on Earth..." autocomplete="off" />
+      <div id="search-places-wrap" class="panel">
+        <svg class="i"><use href="#i-search"/></svg>
+        <input id="search-places" placeholder="Search any place or building" autocomplete="off" aria-label="Search any place or building" />
         <div id="search-results" class="panel"></div>
       </div>
     </div>
 
-    <div class="top-right">
-      <div class="sim-strip" title="Model World Simulator Speed">
-        <button class="sim-speed-btn paused" data-speed="0" onclick="setSimSpeed(0)">❚❚</button>
-        <button class="sim-speed-btn active" data-speed="1" onclick="setSimSpeed(1)">1x</button>
-        <button class="sim-speed-btn" data-speed="5" onclick="setSimSpeed(5)">5x</button>
-        <button class="sim-speed-btn" data-speed="30" onclick="setSimSpeed(30)">30x</button>
-        <button class="sim-speed-btn" onclick="openModal('inspector')" title="Tick Inspector & Sandbox God Mode">⚙ Sim</button>
+    <div class="isl isl-acct panel">
+      <div class="cash" title="Money in your checking account">
+        <span class="money-val" id="hud-money">$1,077.60</span>
+        <span class="rate-val" id="hud-rate">$0.00/min</span>
       </div>
-      <button class="btn btn-icon" style="position:relative;" onclick="openModal('quests')" title="Quests & Community Calendar">
-        📜
+      <div class="loyal" title="Loyalty points, earned from quests and milestones"><svg class="i"><use href="#i-star"/></svg><span id="hud-loyalty">28</span></div>
+      <button class="ib" onclick="openModal('quests')" title="Quests and community calendar" aria-label="Quests">
+        <svg class="i"><use href="#i-flag"/></svg>
         <span class="badge-pill" id="quest-badge">1</span>
-        <span class="badge-x2" title="x2 Food cart NPC sales week!">x2</span>
+        <span class="badge-x2" title="Food cart sales are doubled this week">×2</span>
       </button>
-      <button class="btn btn-icon" onclick="openModal('company')" title="Company Terminal">🏢</button>
-      <button class="btn btn-icon" onclick="openModal('settings')" title="Game Settings">⚙️</button>
-      <button class="btn btn-icon" style="position:relative;" onclick="toggleRightMenu()" title="World Tools Menu">
-        ⋮
-        <span class="badge-pill" id="menu-badge">4</span>
-      </button>
+      <button class="ib" onclick="openModal('settings')" title="Settings" aria-label="Settings"><svg class="i"><use href="#i-gear"/></svg></button>
     </div>
   </div>
 
-  <!-- ZOOM HINT PILL -->
-  <div id="zoom-hint-pill" class="panel ptr">
-    <span id="zoom-hint-text">Scroll to zoom in, or search for anywhere on Earth</span>
-    <button class="btn btn-sm" onclick="toggleLayersDrawer()">🗂 Layers ▾</button>
-  </div>
+  <!-- ZOOM HINT -->
+  <div id="zoom-hint-pill" class="panel ptr"><span id="zoom-hint-text">Scroll to zoom in, or search for any place on Earth</span></div>
 
   <!-- BUILDING / FLOOR HEADER -->
   <div id="building-topbar" class="panel ptr">
@@ -640,31 +765,35 @@
     <button class="rail-btn" onclick="selectConstructTool('destroy')">🗑️<span>Destroy</span></button>
   </div>
 
+  <div id="panel-ring"></div>
+  <div id="panel-lead"></div>
   <div id="left-tool-panel" class="panel ptr"></div>
 
-  <!-- RIGHT MENU -->
-  <div id="right-menu" class="panel ptr">
-    <button class="menu-item active" data-panel="world" onclick="selectRightTool('world')">🌐 World</button>
-    <button class="menu-item" data-panel="region" onclick="selectRightTool('region')">🗺 Region info</button>
-    <button class="menu-item" data-panel="logistics" onclick="selectRightTool('logistics')">🚚 Logistics</button>
-    <button class="menu-item" data-panel="publicbiz" onclick="selectRightTool('publicbiz')">🏬 Public Business</button>
-    <button class="menu-item" data-panel="survey" onclick="selectRightTool('survey')">📡 Area survey</button>
-    <button class="menu-item" data-panel="auctions" onclick="openModal('auctions')">🔨 Auctions</button>
-    <button class="menu-item" data-panel="insights" onclick="selectRightTool('insights')">💡 Insights</button>
+  <!-- RIGHT: map tools -->
+  <div id="right-menu" class="panel ptr" role="toolbar" aria-label="Map tools">
+    <button class="menu-item active" data-panel="world" data-tip="World view" aria-label="World view" onclick="selectRightTool('world')"><svg class="i"><use href="#i-globe"/></svg></button>
+    <button class="menu-item" id="rail-layers" data-tip="Map layers" aria-label="Map layers" onclick="toggleLayersDrawer()"><svg class="i"><use href="#i-layers"/></svg></button>
+    <span class="rail-sep"></span>
+    <button class="menu-item" data-panel="region" data-tip="Region info" aria-label="Region info" onclick="selectRightTool('region')"><svg class="i"><use href="#i-map"/></svg></button>
+    <button class="menu-item" data-panel="logistics" data-tip="Logistics" aria-label="Logistics" onclick="selectRightTool('logistics')"><svg class="i"><use href="#i-truck"/></svg></button>
+    <button class="menu-item" data-panel="publicbiz" data-tip="Public businesses" aria-label="Public businesses" onclick="selectRightTool('publicbiz')"><svg class="i"><use href="#i-store"/></svg></button>
+    <button class="menu-item" data-panel="survey" data-tip="Area survey" aria-label="Area survey" onclick="selectRightTool('survey')"><svg class="i"><use href="#i-radar"/></svg></button>
+    <button class="menu-item" data-panel="auctions" data-tip="Auctions" aria-label="Auctions" onclick="openModal('auctions')"><svg class="i"><use href="#i-gavel"/></svg></button>
+    <button class="menu-item" data-panel="insights" data-tip="Insights" aria-label="Insights" onclick="selectRightTool('insights')"><svg class="i"><use href="#i-bulb"/></svg></button>
   </div>
 
   <!-- LAYERS DRAWER -->
   <div id="layers-drawer" class="panel ptr" style="display:none;">
-    <div style="display:flex;justify-content:space-between;align-items:center;font-weight:700;font-size:12px;">
-      <span>Layers</span>
-      <button class="btn btn-sm" onclick="toggleLayersDrawer()">✕</button>
+    <div style="display:flex;justify-content:space-between;align-items:center;font-weight:700;font-size:14px;">
+      <span>Map layers</span>
+      <button class="ib" onclick="toggleLayersDrawer()" aria-label="Close layers"><svg class="i"><use href="#i-x"/></svg></button>
     </div>
-    <div style="font-size:10px;color:var(--text-muted);margin-top:6px;">World (15)</div>
+    <div style="font-size:12px;color:var(--text-muted);margin-top:6px;">World</div>
     <div class="layers-grid" id="layers-world-grid"></div>
-    <div style="font-size:10px;color:var(--text-muted);margin-top:6px;">Interface (8)</div>
+    <div style="font-size:12px;color:var(--text-muted);margin-top:6px;">Interface</div>
     <div class="layers-grid" id="layers-ui-grid"></div>
     <div style="display:flex;gap:6px;margin-top:8px;">
-      <button class="btn btn-sm" style="flex:1;" onclick="toggleHideUI()">Hide UI (H)</button>
+      <button class="btn btn-sm" style="flex:1;" onclick="toggleHideUI()">Hide interface (H)</button>
       <button class="btn btn-sm" onclick="resetLayers()">Reset</button>
     </div>
   </div>
@@ -672,24 +801,41 @@
   <div id="side-tool-panel" class="panel ptr"></div>
   <div id="toast-stack"></div>
 
-  <!-- BOTTOM DOCK -->
-  <div id="bottom-dock" class="ptr">
-    <button class="dock-btn" onclick="openModal('holdings')">💼<span class="dock-tip">Holdings</span></button>
-    <button class="dock-btn" onclick="openModal('inventory')">🎒<span class="dock-tip">Inventory (B)</span></button>
-    <button class="dock-btn" onclick="openModal('stock')">📦<span class="dock-tip">All your stock</span></button>
-    <div id="capsule-avatar" onclick="flyToPlayer()" title="Fly to your character & Pizza Cart (Chicago Loop)">
-      <div class="cap-head"></div>
-      <div class="cap-body"></div>
-    </div>
-    <button class="dock-btn" onclick="openModal('workers')">👥<span class="dock-tip">Workers</span></button>
-    <button class="dock-btn" onclick="openModal('exchange')">🏪<span class="dock-tip">Exchange (M)</span></button>
-    <button class="dock-btn" onclick="openModal('fasttravel')">✈️<span class="dock-tip">Fast travel</span></button>
+  <!-- BOTTOM LEFT: game time -->
+  <div id="time-island" class="panel ptr" title="Game time and speed">
+    <span id="hud-clock" class="clock">09:00</span>
+    <button class="sim-speed-btn paused" data-speed="0" onclick="setSimSpeed(0)" aria-label="Pause"><svg class="i"><use href="#i-pause"/></svg></button>
+    <button class="sim-speed-btn active" data-speed="1" onclick="setSimSpeed(1)">1×</button>
+    <button class="sim-speed-btn" data-speed="5" onclick="setSimSpeed(5)">5×</button>
+    <button class="sim-speed-btn" data-speed="30" onclick="setSimSpeed(30)">30×</button>
+    <button class="sim-speed-btn" onclick="openModal('inspector')" title="Tick inspector and sandbox tools" aria-label="Tick inspector"><svg class="i"><use href="#i-sliders"/></svg></button>
   </div>
 
-  <div id="fps-pill" class="panel ptr" onclick="S.settings.perfOverlay=!S.settings.perfOverlay;updatePerfTelemetryUI()" title="Click or press P for Performance Overlay">60 fps</div>
+  <!-- BOTTOM: your business -->
+  <div id="bottom-dock" class="panel ptr">
+    <button class="dock-btn" onclick="openModal('company')" title="Company terminal"><svg class="i"><use href="#i-building"/></svg><span>Company</span></button>
+    <button class="dock-btn" onclick="openModal('holdings')" title="Everything you own"><svg class="i"><use href="#i-brief"/></svg><span>Holdings</span></button>
+    <button class="dock-btn" onclick="openModal('inventory')" title="Inventory (B)"><svg class="i"><use href="#i-bag"/></svg><span>Inventory</span></button>
+    <button class="dock-btn" onclick="openModal('stock')" title="All your stock"><svg class="i"><use href="#i-boxes"/></svg><span>Stock</span></button>
+    <button id="capsule-avatar" onclick="flyToPlayer()" title="Fly to your character" aria-label="Fly to your character"><svg class="i"><use href="#i-person"/></svg></button>
+    <button class="dock-btn" onclick="openModal('workers')" title="Workers"><svg class="i"><use href="#i-users"/></svg><span>Workers</span></button>
+    <button class="dock-btn" onclick="openModal('exchange')" title="Exchange (M)"><svg class="i"><use href="#i-chart"/></svg><span>Exchange</span></button>
+    <button class="dock-btn" onclick="openModal('fasttravel')" title="Fast travel"><svg class="i"><use href="#i-plane"/></svg><span>Travel</span></button>
+  </div>
+
+  <!-- BOTTOM RIGHT: markets -->
+  <button id="markets-chip" class="panel ptr" onclick="toggleMarkets()" aria-expanded="false" aria-controls="ticker-bar">
+    <svg class="i"><use href="#i-chart"/></svg><span class="mk-l">Markets</span><span id="markets-sum">0.0%</span>
+  </button>
+  <div id="ticker-bar" class="panel ptr">
+    <div class="mk-head"><span>Share prices</span><button class="ib" onclick="toggleMarkets()" aria-label="Close markets"><svg class="i"><use href="#i-x"/></svg></button></div>
+    <div id="ticker-track"></div>
+  </div>
+
+  <div id="fps-pill" class="panel ptr" onclick="S.settings.perfOverlay=!S.settings.perfOverlay;updatePerfTelemetryUI()" title="Click or press P for the performance overlay">60 fps</div>
   <div id="perf-overlay-card" class="panel ptr"></div>
   <div id="region-legend-pill" class="panel ptr"></div>
-  <div id="osm-attrib" class="panel ptr" title="Imagery: NASA Blue Marble &amp; VIIRS via GIBS · Sentinel-2 cloudless 2016 by EOX IT Services GmbH (contains modified Copernicus Sentinel data 2016, CC BY 4.0) · Terrain: Mapzen / AWS Terrain Tiles">OpenFreeMap · OpenMapTiles · © OpenStreetMap contributors · NASA · Sentinel-2 cloudless by EOX</div>
+  <div id="osm-attrib" class="ptr" title="Imagery: NASA Blue Marble &amp; VIIRS via GIBS · Sentinel-2 cloudless 2016 by EOX IT Services GmbH (contains modified Copernicus Sentinel data 2016, CC BY 4.0) · Terrain: Mapzen / AWS Terrain Tiles · Buildings: Overture Maps (OpenStreetMap, Microsoft, Google)">© OpenStreetMap contributors · OpenFreeMap · Overture Maps · NASA · Sentinel-2 cloudless by EOX</div>
 
   <div id="bottom-controls-bar" class="panel ptr">
     <span class="kbd">Drag</span> orbit
@@ -700,8 +846,6 @@
   </div>
 
   <div id="unhide-banner" class="panel ptr" onclick="toggleHideUI()">Interface hidden. Click here, or press H, to bring it back.</div>
-
-  <div id="ticker-bar" class="ptr"><div id="ticker-track"></div></div>
 </div>
 
 <div id="hover-tooltip" class="panel"></div>
@@ -1090,7 +1234,7 @@ function createDefaultState() {
     quests: { claimed:[], completed:[] },
     stats: { tradesCount:0, furniturePlaced:0, machinesPlaced:0, machineOutputs:0, pizzasSold:0 },
     settings: {
-      theme:'clay', layout:'Auto (Desktop)', resolution:'Native', targetFps:60, fpsCap:'Off', preset:'High',
+      theme:'atlas', layout:'Auto (Desktop)', resolution:'Native', targetFps:60, fpsCap:'Off', preset:'High',
       gpuBudget:100, cpuBudget:100, fov:40, lightingMode:'Full', shadows:true, shadowRes:2048,
       shadowCascades:true, movingShadows:'Sun', cropShadows:true, grassDetail:true,
       volumetricLight:true, volumetricQuality:'High', godRays:true, bloom:true, ao:true,
@@ -1226,8 +1370,8 @@ function toast(msg, tone = 'blue') {
   const stack = document.getElementById('toast-stack');
   const el = document.createElement('div');
   el.className = 'toast';
-  const dot = tone === 'green' ? '🟢' : tone === 'red' ? '🔴' : tone === 'amber' ? '🟡' : '🔵';
-  el.innerHTML = `<span>${dot}</span><span>${msg}</span>`;
+  const col = tone === 'green' ? 'var(--green)' : tone === 'red' ? 'var(--red)' : tone === 'amber' ? '#f5a524' : 'var(--accent)';
+  el.innerHTML = `<span style="width:8px;height:8px;border-radius:50%;background:${col};flex:none;"></span><span>${msg}</span>`;
   stack.appendChild(el);
   setTimeout(() => { el.style.opacity = '0'; setTimeout(() => el.remove(), 220); }, 3400);
 }
@@ -2196,6 +2340,7 @@ async function initRealWorldMap() {
     syncPlotsGeoJSON();
   });
 
+  map.on('move', scheduleAnchoredPanel);
   map.on('move', () => {
     const z = map.getZoom();
     window._mapZoom = z;
@@ -2996,6 +3141,36 @@ function haversineMeters(a, b) {
   const lat1 = a[1] * Math.PI / 180, lat2 = b[1] * Math.PI / 180;
   const s = Math.sin(dLat/2)**2 + Math.cos(lat1)*Math.cos(lat2)*Math.sin(dLon/2)**2;
   return 2 * R * Math.atan2(Math.sqrt(s), Math.sqrt(1 - s));
+}
+
+// inverse of lngLatToMeters
+function metersToLngLat(x, z) {
+  const o = maplibregl.MercatorCoordinate.fromLngLat([threeAnchor.lng, threeAnchor.lat], 0);
+  const s = o.meterInMercatorCoordinateUnits();
+  const ll = new maplibregl.MercatorCoordinate(o.x + x * s, o.y + z * s, 0).toLngLat();
+  return { lng: ll.lng, lat: ll.lat };
+}
+// The point just inside the 3D building under a screen point (walls and roofs), or null
+const PICK_RAYCASTER = new THREE.Raycaster();
+function pick3DBuilding(pt) {
+  if (!map || !buildingMeshGroup || !buildingMeshGroup.visible || !threeCamera) return null;
+  const cv = map.getCanvas();
+  const nx = pt.x / cv.clientWidth * 2 - 1, ny = 1 - pt.y / cv.clientHeight * 2;
+  const inv = threeCamera.projectionMatrix.clone().invert();
+  const a = new THREE.Vector3(nx, ny, -1).applyMatrix4(inv), b = new THREE.Vector3(nx, ny, 1).applyMatrix4(inv);
+  if (![a.x, a.y, a.z, b.x, b.y, b.z].every(Number.isFinite)) return null;
+  PICK_RAYCASTER.set(a, b.sub(a).normalize());
+  const meshes = [];
+  buildingMeshGroup.traverse(o => { if (o.isMesh && !o.isInstancedMesh && o.visible && o.geometry) meshes.push(o); });
+  buildingMeshGroup.updateMatrixWorld(true);
+  const hit = PICK_RAYCASTER.intersectObjects(meshes, false)[0];
+  if (!hit) return null;
+  const q = hit.point.clone();
+  if (hit.face) {
+    const n = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
+    if (Math.abs(n.y) < 0.7) { n.y = 0; n.normalize(); q.addScaledVector(n, -0.8); } // a wall: step just inside it
+  }
+  return metersToLngLat(q.x, q.z);
 }
 
 function lngLatToMeters(lng, lat) {
@@ -5421,6 +5596,8 @@ function animLoop(now) {
     fpsFrames = 0; fpsLast = now;
     const pill = document.getElementById('fps-pill');
     if (pill) pill.textContent = `${fpsVal} fps`;
+    const clk = document.getElementById('hud-clock');
+    if (clk) clk.textContent = String(S.sim.gameHour).padStart(2, '0') + ':' + String(S.sim.gameMinute).padStart(2, '0');
     if (S.settings.perfOverlay) updatePerfTelemetryUI();
   }
 
@@ -6506,6 +6683,20 @@ function handleMapClick(e) {
     return;
   }
 
+  // 3b. Street level: find which 3D building the click actually hit. With the camera tilted, the ground point
+  //     behind a tower's wall is usually a street or another lot, so the flat outlines alone pick the wrong thing.
+  if (map.getZoom() >= 14.78) {
+    const hit3d = pick3DBuilding(e.point);
+    if (hit3d) {
+      const lot3 = findLotByFootprint(hit3d.lng, hit3d.lat);
+      if (lot3) { openBuildingDeedPanel(getOrCreateBuildingForLot(lot3).id); return; }
+      const gp = map.project([hit3d.lng, hit3d.lat]);
+      const fl = ['building-footprint', 'building-3d', 'building'].filter(id => map.getLayer(id));
+      const f3 = fl.length ? map.queryRenderedFeatures([gp.x, gp.y], { layers: fl }) : [];
+      if (f3.length) { openBuildingDeedPanel(getOrCreateBuildingFromOSM(f3[0], { lng: hit3d.lng, lat: hit3d.lat }).id); return; }
+    }
+  }
+
   // 4. Buildings: a building and the land under it are one deed (building + its lot)
   const bLayers = ['building-footprint', 'building-3d', 'building'].filter(id => map.getLayer(id));
   const bFeats = bLayers.length ? map.queryRenderedFeatures(e.point, { layers: bLayers }) : [];
@@ -7406,8 +7597,17 @@ function executeMarketTrade(goodId, side, qty, deliverTarget = 'player') {
 function updateZoomChrome() {
   const z = map ? map.getZoom() : 1.75;
   const stage = S.ui.insideBuildingId ? 4 : (z < 4.5 ? 0 : (z < 11.5 ? 1 : (z < 14.78 ? 2 : 3)));
-  const hub = WORLD_HUBS.find(h => h.id === S.player.hubId) || WORLD_HUBS[0];
-  document.getElementById('hud-location-pill').textContent = stage === 0 ? 'Earth · Globe' : (stage === 1 ? 'Regional OSM' : `${hub.name} (z${z.toFixed(1)})`);
+  // Where you are: the nearest big city to the middle of the view, once you're close enough to see one
+  let place = '';
+  if (map && stage >= 1) {
+    const c = map.getCenter();
+    let best = null, bestD = Infinity;
+    for (const h of WORLD_HUBS) { const d = haversineMeters([c.lng, c.lat], [h.lng, h.lat]); if (d < bestD) { bestD = d; best = h; } }
+    place = best && bestD < (stage === 1 ? 250000 : 60000) ? (bestD < 15000 ? best.name : `Near ${best.name}`) : '';
+  }
+  const crumbHtml = place ? `Earth › <b>${place}</b>` : (stage === 0 ? '<b>Earth</b>' : 'Earth › <b>Exploring</b>');
+  const crumbEl = document.getElementById('hud-location-pill');
+  if (crumbEl._html !== crumbHtml) { crumbEl.innerHTML = crumbHtml; crumbEl._html = crumbHtml; }
 
   const hint = document.getElementById('zoom-hint-pill');
   const bTop = document.getElementById('building-topbar');
@@ -7434,16 +7634,17 @@ function updateZoomChrome() {
     }
   } else {
     intCanvas.classList.remove('open');
+    document.getElementById('right-menu').classList.remove('collapsed'); // the tool rail comes back on the map
     hint.style.display = 'flex';
     dock.style.display = 'flex';
     bTop.classList.remove('open');
     rail.classList.remove('open');
     leftPanel.classList.remove('with-rail');
     const msgs = [
-      '3D Globe · Scroll or search anywhere on Earth (OpenFreeMap)',
-      'Regional OSM · Real highways & cities (Scroll for Street View)',
-      'City Map · Real OSM street grid & 3D skyline',
-      'Street View · Real OSM streets & textured 3D buildings — Click any building!'
+      'Scroll to zoom in, or search for any place on Earth',
+      'Zoom in further to see cities and streets',
+      'Zoom in closer to walk the streets in 3D',
+      'Click any building or lot to see who owns it'
     ];
     document.getElementById('zoom-hint-text').textContent = msgs[stage];
   }
@@ -7457,31 +7658,35 @@ function openBuildingDeedPanel(bldgId) {
   const short = Math.max(0, b.appraised - S.player.money);
   const availRooms = b.rooms.filter(r => !r.renter && r.rentDay > 0);
   const el = document.getElementById('left-tool-panel');
+  const lotTxt = b.lot >= 4047 ? `${(b.lot / 4046.86).toFixed(1)} ac` : `${b.lot.toLocaleString()} m²`;
+  const initials = String(b.owner || '?').split(/\s+/).filter(w => /^[A-Za-z]/.test(w)).slice(0, 2).map(w => w[0].toUpperCase()).join('') || '?';
+  const typeTxt = String(b.type || 'Building');
+  const sub = [typeTxt.charAt(0).toUpperCase() + typeTxt.slice(1).toLowerCase(), `${b.floors} floor${b.floors === 1 ? '' : 's'}`, b.hub && b.hub !== 'world' ? (WORLD_HUBS.find(h => h.id === b.hub)?.name || '') : ''].filter(Boolean).join(' · ');
+  const canBuy = !b.unpurchasable && !isYours && short === 0;
   el.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-      <div><div style="font-size:11px;color:var(--text-muted);text-transform:uppercase;">${b.unpurchasable ? 'Protected Landmark' : 'Real OSM Deed'}</div><h3 style="margin:0;font-size:16px;">🏢 ${b.name}</h3></div>
-      <button class="btn btn-sm" onclick="closeLeftPanel()">✕</button>
+    <i data-anchor hidden></i>
+    <div class="deed-head">
+      <div><h3 class="deed-title">${b.name}</h3><div class="deed-sub">${sub}</div></div>
+      <button class="ib" onclick="closeLeftPanel()" aria-label="Close">${ico('x')}</button>
     </div>
-    <span class="tag ${b.unpurchasable?'tag-amber':''}">${b.type}</span>
-    <div style="margin:12px 0;"><div style="font-size:24px;font-weight:900;">${fmtShort(b.appraised)}</div><div style="font-size:11px;color:var(--text-muted);">Appraised value</div></div>
-    <div class="grid-2" style="margin-bottom:10px;">
-      <div class="card" style="padding:8px;"><div style="font-weight:800;">${b.floors}</div><div style="font-size:11px;color:var(--text-muted);">Floors</div></div>
-      <div class="card" style="padding:8px;"><div style="font-weight:800;">${b.footprint.toLocaleString()} m²</div><div style="font-size:11px;color:var(--text-muted);">OSM Footprint</div></div>
-      <div class="card" style="padding:8px;"><div style="font-weight:800;">${b.lot.toLocaleString()} m²</div><div style="font-size:11px;color:var(--text-muted);">Lot</div></div>
-      <div class="card" style="padding:8px;"><div style="font-weight:800;">${b.footTraffic}x</div><div style="font-size:11px;color:var(--text-muted);">Foot traffic</div></div>
+    <div class="deed-price">${fmtShort(b.appraised)}<small>${b.unpurchasable ? 'appraised value' : 'building + lot'}</small></div>
+    <div class="deed-stats">
+      <div><b>${b.floors}</b><span>Floors</span></div>
+      <div><b>${b.footprint.toLocaleString()}</b><span>Footprint m²</span></div>
+      <div><b>${lotTxt}</b><span>Lot</span></div>
+      <div><b>${b.footTraffic}×</b><span>Traffic</span></div>
     </div>
-    <div class="card" style="padding:9px;margin-bottom:10px;font-size:12px;">
-      <div>👤 Owned by <strong>${b.owner}</strong></div>
-      <div style="color:var(--amber);margin-top:4px;">${rentedCount}/${b.rooms.length} suites held · ${availRooms.length} available to rent</div>
+    <div class="deed-owner"><div class="av">${isYours ? ico('key', 'width:16px;height:16px') : initials}</div><div>${isYours ? 'You own this building' : b.owner}<span>${rentedCount} of ${b.rooms.length} suites held · ${availRooms.length} free to rent</span></div></div>
+    ${b.unpurchasable ? `<div class="deed-note">${b.protectedReason || 'A major landmark. Its deed is not for sale, but you can still rent space inside.'}</div>` : ''}
+    <div class="deed-acts">
+      ${canBuy ? `<button class="btn btn-primary" onclick="buyBuilding('${b.id}')">${ico('key', 'width:18px;height:18px')}Buy for ${fmtShort(b.appraised)}</button>` : ''}
+      <button class="btn ${canBuy ? '' : 'btn-primary'}" onclick="enterBuilding('${b.id}')">${ico('door', 'width:18px;height:18px')}Go inside</button>
     </div>
-    <div style="display:flex;flex-direction:column;gap:8px;">
-      <button class="btn btn-primary" onclick="enterBuilding('${b.id}')">🚪 Enter 3D Building Interior</button>
-      ${b.unpurchasable ? `<div class="card" style="padding:8px;border-color:rgba(245,158,11,0.45);background:var(--amber-bg);font-size:11px;">🔒 ${b.protectedReason || 'Major Landmark — Building Deed Not for Sale'}</div>` :
-        (isYours ? `<div class="tag tag-green" style="justify-content:center;padding:6px;">You own this building</div>` :
-        `<button class="btn ${short===0?'btn-green':''}" ${short>0?'disabled':''} onclick="buyBuilding('${b.id}')">${short===0?`Buy Deed · ${fmtShort(b.appraised)}`:`Not enough cash: ${fmtShort(short)} short`}</button>`)}
-    </div>
+    ${!b.unpurchasable && !isYours && short > 0 ? `<p class="deed-hint">You need ${fmtShort(short)} more to buy the whole building. Suites inside can be rented.</p>` : ''}
   `;
+  window._panelAnchor = { lng: b.lng, lat: b.lat, h: (b.floors || 1) * 3.5 };
   el.classList.add('open');
+  placeAnchoredPanel();
 }
 
 function enterBuilding(bldgId, floor = 1) {
@@ -7692,27 +7897,26 @@ function openPlotPanel(plotId) {
   const solarMin = +(1.10 + (1 - Math.abs(p.lat) / 90) * 2.60).toFixed(2);
   const geoTier = (Math.abs(Math.round(p.lng * 100)) % 3 === 0) ? 'Warm ground' : ((Math.abs(Math.round(p.lat * 100)) % 5 === 0) ? 'Hot ground' : 'Cold ground');
   const el = document.getElementById('left-tool-panel');
+  const acres = p.area / 4046.86;
   el.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-      <div style="font-size:11px;font-weight:700;color:var(--text-muted);">📐 Land parcel</div>
-      <button class="btn btn-sm" onclick="closeLeftPanel()">✕</button>
+    <i data-anchor hidden></i>
+    <div class="deed-head">
+      <div><h3 class="deed-title">${isYours ? p.name : (p.owner ? p.name : 'Vacant land')}</h3><div class="deed-sub" title="Distance to the city centre drives the land price">${p.tierLabel || locTier} · ${acres >= 0.25 ? acres.toFixed(2) + ' acres' : p.area.toLocaleString() + ' m²'}</div></div>
+      <button class="ib" onclick="closeLeftPanel()" aria-label="Close">${ico('x')}</button>
     </div>
-    <div style="margin-bottom:10px;">
-      <div style="display:flex;align-items:center;gap:6px;"><span style="width:8px;height:8px;border-radius:50%;background:${isYours?'#f59e0b':'#3b82f6'};"></span><strong style="font-size:15px;">${p.owner ? p.name : 'Unclaimed ground'}</strong></div>
-      <div style="font-size:11px;color:var(--text-muted);margin-left:14px;" title="Distance to city center drives land price per m²">${p.tierLabel || locTier} · ${p.name}</div>
+    <div class="deed-price">${fmtShort(p.price)}<small>$${perM2 >= 10 ? Math.round(perM2).toLocaleString() : perM2.toFixed(2)} per m²</small></div>
+    <div class="deed-stats three">
+      <div><b>${p.area.toLocaleString()}</b><span>Area m²</span></div>
+      <div><b>${trafficMul}×</b><span>Traffic</span></div>
+      <div><b>${isYours ? 'Yours' : (p.owner ? 'Owned' : 'For sale')}</b><span>Status</span></div>
     </div>
-    <div class="grid-3" style="gap:6px;margin-bottom:8px;">
-      <div class="card" style="padding:7px;"><div style="font-size:10px;color:var(--text-muted);">📐 Area</div><div style="font-weight:800;font-size:13px;">${p.area.toLocaleString()} m²</div></div>
-      <div class="card" style="padding:7px;"><div style="font-size:10px;color:var(--text-muted);">👥 Traffic</div><div style="font-weight:800;font-size:13px;">x${trafficMul}</div></div>
-      <div class="card" style="padding:7px;"><div style="font-size:10px;color:var(--text-muted);">💵 Value</div><div style="font-weight:800;font-size:13px;">${fmtShort(p.price)}</div></div>
-    </div>
-    <div class="grid-3" style="gap:6px;margin-bottom:10px;">
-      <div class="card" style="padding:6px 7px;font-size:11px;font-weight:700;" title="Wind turbine potential here: wind ${windPct}%, 284 kW, generators paid $0.014/kWh">💨 $${windMin}/min</div>
-      <div class="card" style="padding:6px 7px;font-size:11px;font-weight:700;" title="Solar array potential here based on latitude & irradiance">☀️ $${solarMin}/min</div>
-      <div class="card" style="padding:6px 7px;font-size:11px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="Geothermal subsurface heat potential">🌋 ${geoTier}</div>
+    <div class="deed-chips">
+      <div title="Wind turbine potential here: wind ${windPct}%, 284 kW, generators paid $0.014/kWh">Wind $${windMin}/min</div>
+      <div title="Solar array potential here, from latitude and sunshine">Solar $${solarMin}/min</div>
+      <div title="Geothermal heat under the ground">${geoTier}</div>
     </div>
     ${isYours ? `
-      <div style="display:flex;flex-direction:column;gap:6px;">
+      <div class="deed-build">
         <button class="btn btn-sm btn-green" onclick="placeOnPlot('${p.id}','greenhouse')">🌱 Build Farm Greenhouse (${fmtShort(S.market.greenhouse.ask)})</button>
         <button class="btn btn-sm btn-primary" onclick="placeOnPlot('${p.id}','ore_extractor')">⛏️ Build Ore Extractor (${fmtShort(S.market.ore_extractor.ask)})</button>
         <button class="btn btn-sm btn-primary" onclick="placeOnPlot('${p.id}','pumpjack')">🛢️ Build Pumpjack (${fmtShort(S.market.pumpjack.ask)})</button>
@@ -7724,10 +7928,12 @@ function openPlotPanel(plotId) {
         <button class="btn btn-sm" onclick="p.surveyed=true;selectRightTool('survey')">📡 Run Survey Tower</button>
       </div>
       <div style="margin-top:8px;font-size:11px;color:var(--text-muted);">Units: ${(landH?.extractors||[]).map(e=>goodById(e.goodId).name).join(', ')||'None'}</div>
-    ` : `<button class="btn ${p.owner?'':'btn-primary'}" style="width:100%;" ${p.owner||S.player.money<p.price?'disabled':''} onclick="buyLandPlot('${p.id}')">${p.owner?`Owned by ${p.owner}`:`Buy land · ${fmtMoney(p.price)}`}</button>
-         <div style="margin-top:7px;font-size:10px;color:var(--text-muted);text-align:center;">Want more? Buy the neighbouring vacant lots one by one. Land with a building on it is sold with the building, through its deed.</div>`}
+    ` : `<div class="deed-acts"><button class="btn ${p.owner?'':'btn-primary'}" ${p.owner||S.player.money<p.price?'disabled':''} onclick="buyLandPlot('${p.id}')">${p.owner?`Owned by ${p.owner}`:`Buy for ${fmtShort(p.price)}`}</button></div>
+         <p class="deed-hint">${!p.owner && S.player.money < p.price ? `You need ${fmtShort(p.price - S.player.money)} more. ` : ''}Want more land? Buy the neighbouring vacant lots one by one.</p>`}
   `;
+  window._panelAnchor = { lng: p.lng, lat: p.lat, h: 0 };
   el.classList.add('open');
+  placeAnchoredPanel();
 }
 function supplyPlotCrudeOil(plotId, qty = 20) {
   const lh = S.holdings.find(h => h.plotId === plotId);
@@ -7745,7 +7951,59 @@ function placeOnPlot(plotId, goodId) {
   S.player.money -= price; lh.extractors.push({ id:'ex_'+Date.now(), goodId });
   openPlotPanel(plotId); refreshAllUI();
 }
-function closeLeftPanel() { window._activePlotId = null; document.getElementById('left-tool-panel').classList.remove('open'); }
+function closeLeftPanel() { window._activePlotId = null; document.getElementById('left-tool-panel').classList.remove('open'); placeAnchoredPanel(); }
+
+// Interface icon from the sprite at the top of <body>
+function ico(name, style = '') { return `<svg class="i"${style ? ` style="${style}"` : ''}><use href="#i-${name}"/></svg>`; }
+
+// Deeds pop out of what they describe: the card sits beside the building with a ring on it and a line between.
+// It follows the building as the camera moves, and docks at the left edge when the building leaves the screen.
+function placeAnchoredPanel() {
+  const el = document.getElementById('left-tool-panel');
+  const ring = document.getElementById('panel-ring'), lead = document.getElementById('panel-lead');
+  if (!el || !ring || !lead) return;
+  const A = window._panelAnchor;
+  const dock = () => {
+    el.classList.remove('anchored'); el.style.left = ''; el.style.top = '';
+    ring.style.display = 'none'; lead.style.display = 'none';
+  };
+  if (!A || !map || !el.classList.contains('open') || S.ui.insideBuildingId || !el.querySelector('[data-anchor]')) return dock();
+  const p = map.project([A.lng, A.lat]);
+  // aim at the middle of the building, not its base (which is often hidden behind its neighbours)
+  const pxPerM = 512 * Math.pow(2, map.getZoom()) / (40075016.7 * Math.cos(A.lat * Math.PI / 180));
+  const lift = Math.min(280, (A.h || 0) * 0.5 * pxPerM * Math.sin(map.getPitch() * Math.PI / 180));
+  const x = p.x, y = p.y - lift;
+  const W = window.innerWidth, H = window.innerHeight, pw = el.offsetWidth, ph = el.offsetHeight;
+  if (!(x > 30 && x < W - 30 && y > 80 && y < H - 90) || W < 900) return dock();
+  const gap = 96;
+  let side = x + gap + pw < W - 84 ? 1 : -1;
+  if (side < 0 && x - gap - pw < 20) return dock();
+  const px = side > 0 ? x + gap : x - gap - pw;
+  const py = Math.max(84, Math.min(H - ph - 90, y - 110));
+  el.classList.add('anchored');
+  el.style.left = px + 'px'; el.style.top = py + 'px';
+  ring.style.display = 'block'; ring.style.left = x + 'px'; ring.style.top = y + 'px';
+  // line from the ring's edge to the card's near edge
+  const sx = x + side * 28, sy = y;
+  const ex = side > 0 ? px : px + pw, ey = Math.max(py + 24, Math.min(py + ph - 24, y));
+  const dx = ex - sx, dy = ey - sy, len = Math.hypot(dx, dy);
+  lead.style.display = len > 4 ? 'block' : 'none';
+  lead.style.left = sx + 'px'; lead.style.top = (sy - 1) + 'px';
+  lead.style.width = len + 'px'; lead.style.transform = `rotate(${Math.atan2(dy, dx)}rad)`;
+}
+function scheduleAnchoredPanel() {
+  if (window._anchorQueued) return;
+  window._anchorQueued = true;
+  requestAnimationFrame(() => { window._anchorQueued = false; placeAnchoredPanel(); });
+}
+window.addEventListener('resize', scheduleAnchoredPanel);
+
+function toggleMarkets(force) {
+  const bar = document.getElementById('ticker-bar'), chip = document.getElementById('markets-chip');
+  const open = typeof force === 'boolean' ? force : !bar.classList.contains('open');
+  bar.classList.toggle('open', open);
+  chip.setAttribute('aria-expanded', String(open));
+}
 
 /* ============================================================================
    11. RIGHT MENU, LAYERS, MODALS, SEARCH & BOOT
@@ -7754,6 +8012,7 @@ function toggleRightMenu() { document.getElementById('right-menu').classList.tog
 function toggleLayersDrawer() {
   const dr = document.getElementById('layers-drawer'), open = dr.style.display === 'none';
   dr.style.display = open ? 'block' : 'none';
+  document.getElementById('rail-layers')?.classList.toggle('active', open);
   if (open) renderLayersDrawer();
 }
 function renderLayersDrawer() {
@@ -7772,9 +8031,8 @@ function renderLayersDrawer() {
   document.getElementById('layers-world-grid').innerHTML = worldBtns;
 
   const uiToggles = [
-    ['top-bar','Top Bar','▬'], ['bottom-dock','Dock','◫'], ['ticker-bar','Ticker','📰'],
-    ['fps-pill','FPS','⏱'], ['osm-attrib','Attribution','©'], ['toast-stack','Alerts','🔔'],
-    ['search-places','Search','🔍'], ['right-menu','Menu Rail','☰']
+    ['top-bar','Top bar','▬'], ['bottom-dock','Dock','◫'], ['markets-chip','Markets','📈'], ['time-island','Game time','⏱'],
+    ['fps-pill','FPS','🎞'], ['osm-attrib','Attribution','©'], ['toast-stack','Alerts','🔔'], ['right-menu','Tool rail','☰']
   ];
   window._uiVis = window._uiVis || {};
   document.getElementById('layers-ui-grid').innerHTML = uiToggles.map(([id,lbl,ic]) => {
@@ -7786,7 +8044,7 @@ function resetLayers() {
   for (const k of Object.keys(S.layers)) if (k !== 'heatMap') S.layers[k] = true;
   S.layers.heatMap = null;
   window._uiVis = {};
-  ['top-bar','bottom-dock','ticker-bar','fps-pill','osm-attrib','toast-stack','search-places','right-menu'].forEach(id => {
+  ['top-bar','bottom-dock','markets-chip','time-island','fps-pill','osm-attrib','toast-stack','right-menu'].forEach(id => {
     const el = document.getElementById(id); if (el) el.style.display = '';
   });
   renderLayersDrawer();
@@ -8158,7 +8416,8 @@ function setSimSpeed(sp) {
 function applyTheme(t) { S.settings.theme = t; document.documentElement.setAttribute('data-theme', t); }
 
 const ALL_SETTINGS_THEMES = [
-  ['clay','Default Clay','Original','#15171d','#222630','#3b82f6'],
+  ['atlas','Atlas','Map first, light glass','#f6f8fa','#ffffff','#2a5bd7'],
+  ['clay','Clay','Original dark','#15171d','#222630','#3b82f6'],
   ['aero','Aero Glass','Floating','#0f1b2e','#1a2c4a','#38bdf8'],
   ['swiss','Swiss Editorial','Editorial','#121212','#1e1b18','#e5e7eb'],
   ['terminal','Terminal Desk','Trading desk','#090d0a','#101712','#f59e0b'],
@@ -8199,7 +8458,7 @@ function setSetting(key, val, rebuild = false) {
 
 function applyGraphicsAndVisualSettings(rebuild = false) {
   const s = S.settings;
-  applyTheme(s.theme || 'clay');
+  applyTheme(s.theme || 'atlas');
 
   // Apply Colour Style gently via FX canvas tint (never mutate #map WebGL canvas filter directly)
   const fxEl = document.getElementById('fx-canvas');
@@ -8442,8 +8701,13 @@ function updateQuestBadge() {
   const b = document.getElementById('quest-badge'); b.textContent = pending; b.style.display = pending>0?'flex':'none';
 }
 function renderTicker() {
-  const chips = [...S.companies,...S.playerCompanies].map(c => `<div class="tick-chip" onclick="S.ui.exchangeTab='shares';openModal('exchange')"><span>${c.name}</span><strong>${fmtMoney(c.price)}</strong><span style="color:${c.change>=0?'var(--green)':'var(--red)'};">${c.change>=0?'▲':'▼'}${Math.abs(c.change)}%</span></div>`).join('');
-  document.getElementById('ticker-track').innerHTML = chips + chips;
+  const cos = [...S.companies, ...S.playerCompanies];
+  document.getElementById('ticker-track').innerHTML = cos.map(c => `<button class="tick-row" onclick="S.ui.exchangeTab='shares';toggleMarkets(false);openModal('exchange')"><span>${c.name}</span><span>${fmtMoney(c.price)}</span><span class="c" style="color:${c.change>=0?'var(--green)':'var(--red)'};">${c.change>=0?'▲':'▼'} ${Math.abs(c.change)}%</span></button>`).join('');
+  // the chip shows the whole market's average move
+  const avg = cos.length ? cos.reduce((a, c) => a + (Number(c.change) || 0), 0) / cos.length : 0;
+  const sum = document.getElementById('markets-sum');
+  sum.textContent = `${avg >= 0 ? '▲' : '▼'} ${Math.abs(avg).toFixed(1)}%`;
+  sum.className = avg > 0 ? 'up' : (avg < 0 ? 'down' : '');
 }
 function refreshAllUI() {
   document.getElementById('hud-money').textContent = fmtMoney(S.player.money);
@@ -8533,6 +8797,8 @@ window.addEventListener('keydown', e => {
 });
 
 migrateLandRules();
+// Atlas interface: existing saves on the old default theme move to the new default once (any other choice stays)
+if (!S.settings.atlasUi) { S.settings.atlasUi = 1; if (!S.settings.theme || S.settings.theme === 'clay') S.settings.theme = 'atlas'; }
 applyGraphicsAndVisualSettings();
 S.stockSummary = stockSummary;
 initRealWorldMap();
