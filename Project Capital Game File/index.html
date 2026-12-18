@@ -688,7 +688,7 @@
   <div id="fps-pill" class="panel ptr" onclick="S.settings.perfOverlay=!S.settings.perfOverlay;updatePerfTelemetryUI()" title="Click or press P for Performance Overlay">60 fps</div>
   <div id="perf-overlay-card" class="panel ptr"></div>
   <div id="region-legend-pill" class="panel ptr"></div>
-  <div id="osm-attrib" class="panel ptr">OpenFreeMap · OpenMapTiles · © OpenStreetMap contributors</div>
+  <div id="osm-attrib" class="panel ptr" title="Imagery: NASA Blue Marble &amp; VIIRS via GIBS · Sentinel-2 cloudless 2016 by EOX IT Services GmbH (contains modified Copernicus Sentinel data 2016, CC BY 4.0) · Terrain: Mapzen / AWS Terrain Tiles">OpenFreeMap · OpenMapTiles · © OpenStreetMap contributors · NASA · Sentinel-2 cloudless by EOX</div>
 
   <div id="bottom-controls-bar" class="panel ptr">
     <span class="kbd">Drag</span> orbit
@@ -1437,7 +1437,151 @@ let signalLampMeshes = null;
 let threeAnchor = { lng: -87.6315, lat: 41.8780 };
 let threeScene = null, threeCamera = null, threeRenderer = null;
 
+/* ============================================================================
+   EARTH IMAGERY: satellite globe, real daily clouds, 3D terrain (globe -> region)
+   - z0-8   NASA Blue Marble + ocean-floor relief (public domain), color-graded
+   - z6-14  Sentinel-2 cloudless 2016 by EOX (CC BY 4.0), color-graded, fading
+            into the game's stylized vector colors by street level (z14.7)
+   - z0-7   Real clouds from yesterday's NASA VIIRS pass, keyed to clouds only
+   - z3.6-12.7 Raised 3D terrain that flattens before the street-level 3D city
+   ============================================================================ */
+const EARTH_SAT = {
+  blueMarble: 'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/BlueMarble_ShadedRelief_Bathymetry/default/GoogleMapsCompatible_Level8/{z}/{y}/{x}.jpeg',
+  s2: 'https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/{z}/{y}/{x}.jpg',
+  dem: 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'
+};
+
+// Most recent fully processed day of satellite passes (UTC)
+function cloudDateUTC() {
+  return new Date(Date.now() - 30 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+// crclouds://z/x/y -> fetch NASA VIIRS true color, keep only bright, colorless pixels (clouds,
+// plus real winter snow), make everything else transparent. Runs once per tile, ~40 tiles total.
+function registerCloudProtocol() {
+  if (window._cloudProtocolReady || !maplibregl.addProtocol) return;
+  window._cloudProtocolReady = true;
+  const emptyTile = async () => {
+    if (!window._emptyCloudTile) {
+      const c = Object.assign(document.createElement('canvas'), { width: 1, height: 1 });
+      window._emptyCloudTile = await (await new Promise(r => c.toBlob(r, 'image/png'))).arrayBuffer();
+    }
+    return { data: window._emptyCloudTile.slice(0) };
+  };
+  maplibregl.addProtocol('crclouds', async (params, abortController) => {
+    try { return await buildCloudTile(params, abortController); }
+    catch (err) { if (err && err.name === 'AbortError') throw err; return emptyTile(); }
+  });
+  async function buildCloudTile(params, abortController) {
+    const m = params.url.match(/crclouds:\/\/(\d+)\/(\d+)\/(\d+)/);
+    if (!m) throw new Error('bad cloud tile url');
+    const [z, x, y] = [Number(m[1]), Number(m[2]), Number(m[3])];
+    const url = `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_NOAA20_CorrectedReflectance_TrueColor/default/${cloudDateUTC()}/GoogleMapsCompatible_Level9/${z}/${y}/${x}.jpg`;
+    const res = await fetch(url, { signal: abortController.signal });
+    if (!res.ok) throw new Error('cloud tile ' + res.status);
+    const bmp = await createImageBitmap(await res.blob());
+    const w = bmp.width, h = bmp.height;
+    const cv = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(w, h) : Object.assign(document.createElement('canvas'), { width: w, height: h });
+    const ctx = cv.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(bmp, 0, 0);
+    const img = ctx.getImageData(0, 0, w, h);
+    const d = img.data;
+    const A = new Float32Array(w * h);
+    for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+      const r = d[i], g = d[i + 1], b = d[i + 2];
+      const mn = Math.min(r, g, b), mx = Math.max(r, g, b);
+      let a = (mn - 128) / 92;                        // brightness of the darkest channel = whiteness
+      a = a <= 0 ? 0 : a >= 1 ? 1 : a * a * (3 - 2 * a);
+      const sat = (mx - mn) / (mx + 1);               // colored land (deserts, fields) is not cloud
+      a *= Math.max(0, Math.min(1, 1 - (sat - 0.10) / 0.16));
+      const lum = 0.3 * r + 0.59 * g + 0.11 * b;
+      d[i] = Math.min(255, lum * 0.9 + 26);
+      d[i + 1] = Math.min(255, lum * 0.92 + 26);
+      d[i + 2] = Math.min(255, lum * 0.94 + 30);
+      A[p] = a;
+    }
+    // Feather edges (swath gaps, polar-night line, cloud borders) with a separable box blur
+    const R = 4, T = new Float32Array(w * h), B = new Float32Array(w * h);
+    for (let yy = 0; yy < h; yy++) {
+      let acc = 0; const row = yy * w;
+      for (let xx = -R; xx < w; xx++) {
+        if (xx + R < w) acc += A[row + xx + R];
+        if (xx - R - 1 >= 0) acc -= A[row + xx - R - 1];
+        if (xx >= 0) T[row + xx] = acc / (2 * R + 1);
+      }
+    }
+    for (let xx = 0; xx < w; xx++) {
+      let acc = 0;
+      for (let yy = -R; yy < h; yy++) {
+        if (yy + R < h) acc += T[(yy + R) * w + xx];
+        if (yy - R - 1 >= 0) acc -= T[(yy - R - 1) * w + xx];
+        if (yy >= 0) B[yy * w + xx] = acc / (2 * R + 1);
+      }
+    }
+    for (let p = 0; p < w * h; p++) d[p * 4 + 3] = Math.min(A[p], B[p] * 1.6) * 236;
+    ctx.putImageData(img, 0, 0);
+    const blob = cv.convertToBlob ? await cv.convertToBlob({ type: 'image/png' }) : await new Promise(r => cv.toBlob(r, 'image/png'));
+    return { data: await blob.arrayBuffer() };
+  }
+}
+
+// Mountains rise as you descend from space, then ease flat before the street-level 3D city (z>=12.7)
+function terrainExaggerationForZoom(z) {
+  const stops = [[3.6, 0], [4.6, 1.7], [7, 1.7], [9.5, 1.45], [11, 0.9], [12, 0.35], [12.7, 0]];
+  if (z <= stops[0][0] || z >= stops[stops.length - 1][0]) return 0;
+  for (let i = 1; i < stops.length; i++) {
+    if (z <= stops[i][0]) {
+      const [z0, e0] = stops[i - 1], [z1, e1] = stops[i];
+      return e0 + (e1 - e0) * (z - z0) / (z1 - z0);
+    }
+  }
+  return 0;
+}
+
+// Called from map 'move' events. MapLibre must not have its terrain swapped while it is mid-render
+// (that throws "Attempting to run(), but is already running" and freezes camera flights), so the
+// change is queued to run right after the current frame.
+function updateEarthTerrain() {
+  if (!map || !map.getSource || !map.getSource('cr-terrain-dem')) return;
+  const on = S.settings.terrainRelief !== false && !S.ui.insideBuildingId;
+  const ex = on ? Math.round(terrainExaggerationForZoom(map.getZoom()) * 50) / 50 : 0;
+  if (ex === window._terrainEx) return;
+  window._terrainEx = ex;
+  if (window._terrainPending) return;
+  window._terrainPending = true;
+  setTimeout(applyEarthTerrain, 0);
+}
+
+function applyEarthTerrain() {
+  window._terrainPending = false;
+  if (!map) return;
+  const ex = window._terrainEx || 0;
+  try {
+    if (ex > 0.05) {
+      if (map.terrain && typeof map.terrain.exaggeration === 'number') {
+        // Already raised: just rescale the mountains smoothly (no terrain rebuild)
+        map.terrain.exaggeration = ex;
+        map.triggerRepaint();
+      } else {
+        map.setTerrain({ source: 'cr-terrain-dem', exaggeration: ex });
+      }
+    } else if (map.terrain) {
+      map.setTerrain(null);
+    }
+  } catch (err) {
+    console.warn('terrain update skipped', err);
+  }
+}
+
+// Google-Earth-style tilt: flat from space, leaning toward the horizon as you approach the ground
+function autoTiltForZoom(z) {
+  if (z < 6) return 0;
+  if (z < 9) return (z - 6) / 3 * 40;
+  return Math.min(44, 40 + (z - 9) * 0.8);
+}
+
 async function initRealWorldMap() {
+  registerCloudProtocol();
   let styleJson;
   try {
     const res = await fetch('https://tiles.openfreemap.org/styles/liberty');
@@ -1459,15 +1603,29 @@ async function initRealWorldMap() {
     maxPitch: 68
   });
 
+  // MapLibre 5.1 bug guard: during a camera animation it asks the terrain for the ground height before
+  // the terrain's first tiles exist, throws inside its render loop, and the map freezes for good.
+  // Skipping that one camera-height adjustment for a frame is harmless.
+  if (typeof map._updateElevation === 'function') {
+    const origUpdateElevation = map._updateElevation.bind(map);
+    map._updateElevation = function (k) {
+      try { return origUpdateElevation(k); } catch (err) { /* terrain tiles not ready yet */ }
+    };
+  }
+
   map.on('style.load', () => {
     try {
       map.setProjection({ type: 'globe' });
       window._projMode = 'globe';
+      // Blue atmosphere rim around the globe in space; blue sky + distance haze when tilted near the ground
       map.setSky({
-        'sky-color': '#04060a',
-        'horizon-color': '#04060a',
-        'sky-horizon-blend': 0,
-        'atmosphere-blend': 0
+        'sky-color': '#2f7fd0',
+        'horizon-color': '#cfe4f5',
+        'fog-color': '#d6e6f2',
+        'sky-horizon-blend': 0.6,
+        'horizon-fog-blend': 0.55,
+        'fog-ground-blend': 0.82,
+        'atmosphere-blend': ['interpolate', ['linear'], ['zoom'], 0, 1, 5, 1, 7.5, 0]
       });
     } catch (err) {}
 
@@ -1559,6 +1717,14 @@ async function initRealWorldMap() {
         encoding: 'terrarium',
         maxzoom: 15
       });
+      // Separate DEM source for raised 3D terrain (MapLibre recommends not sharing it with hillshade)
+      map.addSource('cr-terrain-dem', {
+        type: 'raster-dem',
+        tiles: [EARTH_SAT.dem],
+        tileSize: 256,
+        encoding: 'terrarium',
+        maxzoom: 12
+      });
     } catch (err) {}
 
     // Add Farmland highlight, Alpine Rock, Commercial Plaza, Mountain Hillshade, Global Deserts, and Road-Bounded Parcel layers
@@ -1591,7 +1757,7 @@ async function initRealWorldMap() {
         source: 'openmaptiles',
         'source-layer': 'landcover',
         filter: ['in', ['get', 'class'], ['literal', ['rock', 'scree', 'shingle', 'bare_rock']]],
-        paint: { 'fill-color': '#938b7c', 'fill-opacity': 0.88 }
+        paint: { 'fill-color': '#938b7c', 'fill-opacity': ['interpolate', ['linear'], ['zoom'], 10.2, 0, 13.2, 0.88] }
       }, beforeRoad);
 
       map.addLayer({
@@ -1600,7 +1766,7 @@ async function initRealWorldMap() {
         source: 'openmaptiles',
         'source-layer': 'landuse',
         filter: ['in', ['get', 'class'], ['literal', ['commercial', 'industrial', 'retail', 'railway']]],
-        paint: { 'fill-color': ['case', ['==', ['get', 'class'], 'industrial'], '#b89670', '#bfa279'], 'fill-opacity': 0.65 }
+        paint: { 'fill-color': ['case', ['==', ['get', 'class'], 'industrial'], '#b89670', '#bfa279'], 'fill-opacity': ['interpolate', ['linear'], ['zoom'], 10.5, 0, 13.2, 0.65] }
       }, beforeRoad);
 
       map.addLayer({
@@ -1611,7 +1777,7 @@ async function initRealWorldMap() {
         filter: ['==', ['get', 'class'], 'farmland'],
         paint: {
           'fill-color': '#8da43c',
-          'fill-opacity': ['interpolate', ['linear'], ['zoom'], 8, 0.68, 15, 0.82],
+          'fill-opacity': ['interpolate', ['linear'], ['zoom'], 10.2, 0, 13.2, 0.7, 15, 0.82],
           'fill-outline-color': 'rgba(182, 206, 94, 0.45)'
         }
       }, beforeRoad);
@@ -1621,12 +1787,13 @@ async function initRealWorldMap() {
           id: 'cr-hillshade',
           type: 'hillshade',
           source: 'cr-terrarium-dem',
-          minzoom: 3,
+          minzoom: 5,
           paint: {
-            'hillshade-exaggeration': ['interpolate', ['linear'], ['zoom'], 4, 0.45, 10, 0.68, 16, 0.52],
-            'hillshade-highlight-color': '#fef9c3',
-            'hillshade-shadow-color': '#1e293b',
-            'hillshade-accent-color': '#334155',
+            // Gentle, natural sun-from-northwest relief over the satellite colors (no more pale yellow wash)
+            'hillshade-exaggeration': ['interpolate', ['linear'], ['zoom'], 5, 0.14, 9, 0.24, 12, 0.34, 16, 0.28],
+            'hillshade-highlight-color': 'rgba(255, 246, 226, 0.32)',
+            'hillshade-shadow-color': 'rgba(22, 34, 48, 0.7)',
+            'hillshade-accent-color': 'rgba(38, 54, 46, 0.45)',
             'hillshade-illumination-direction': 315
           }
         }, beforeRoad);
@@ -1697,6 +1864,8 @@ async function initRealWorldMap() {
       window._projMode = targetProj;
       try { map.setProjection({ type: targetProj }); } catch {}
     }
+    updateEarthTerrain();
+    if (z < 5) window._userAdjustedPitch = false; // back in space: let the camera auto-tilt again
     if (z >= 14.0 && buildingMeshGroup) {
       const c = map.getCenter();
       if (!window._lastStreamPos || Math.hypot(c.lng - window._lastStreamPos.lng, c.lat - window._lastStreamPos.lat) > 0.0022) {
@@ -1714,8 +1883,18 @@ async function initRealWorldMap() {
       }
     } else {
       rebuildPlotGridOverlay();
+      // Lean the camera toward the horizon as you descend so mountains read in 3D
+      if (!window._userAdjustedPitch && !S.ui.insideBuildingId && !S.ui.activeModal) {
+        const zNow = map.getZoom();
+        const target = autoTiltForZoom(zNow);
+        const b = map.getBearing();
+        if (zNow < 6 && Math.abs(b) > 4) map.easeTo({ pitch: target, bearing: 0, duration: 900 });
+        else if (Math.abs(map.getPitch() - target) > 7) map.easeTo({ pitch: target, duration: 750 });
+      }
     }
   });
+
+  map.on('pitchstart', e => { if (e && e.originalEvent) window._userAdjustedPitch = true; });
 
   map.on('idle', () => {
     if (!map || S.ui.insideBuildingId) return;
@@ -1747,51 +1926,117 @@ async function initRealWorldMap() {
 
 function applyMapStyle(style) {
   style.light = { anchor: 'viewport', color: '#ffe8c8', intensity: 0.48, position: [1.5, 48, 32] };
+
+  // Satellite + cloud sources
+  style.sources['cr-bluemarble'] = { type: 'raster', tiles: [EARTH_SAT.blueMarble], tileSize: 256, maxzoom: 8 };
+  style.sources['cr-s2'] = { type: 'raster', tiles: [EARTH_SAT.s2], tileSize: 256, maxzoom: 12 }; // soft, painterly by city level
+  style.sources['cr-clouds'] = { type: 'raster', tiles: ['crclouds://{z}/{x}/{y}'], tileSize: 256, maxzoom: 6 };
+  // The pale Natural Earth relief was the source of the zoomed-out "whitewash"
+  style.layers = style.layers.filter(l => l.id !== 'natural_earth');
+  delete style.sources.ne2_shaded;
+  const bgIdx = style.layers.findIndex(l => l.id === 'background');
+  style.layers.splice(bgIdx + 1, 0,
+    {
+      id: 'cr-sat-bluemarble', type: 'raster', source: 'cr-bluemarble', maxzoom: 9,
+      paint: {
+        'raster-opacity': ['interpolate', ['linear'], ['zoom'], 6.5, 1, 8.6, 0],
+        'raster-saturation': 0.34, 'raster-contrast': 0.14,
+        'raster-brightness-min': 0.02, 'raster-brightness-max': 1,
+        'raster-resampling': 'linear', 'raster-fade-duration': 180
+      }
+    },
+    {
+      id: 'cr-sat-s2', type: 'raster', source: 'cr-s2', minzoom: 6, maxzoom: 14.8,
+      paint: {
+        'raster-opacity': ['interpolate', ['linear'], ['zoom'], 6, 0, 7.6, 1, 11.8, 1, 13.4, 0.62, 14.7, 0],
+        // Balanced grade: lifts dark forests into vivid greens without turning red rock neon
+        'raster-saturation': 0.34, 'raster-contrast': 0.08,
+        'raster-brightness-min': 0.1, 'raster-brightness-max': 1,
+        'raster-resampling': 'linear', 'raster-fade-duration': 180
+      }
+    }
+  );
+  // Real clouds sit above the land and roads but under labels
+  const firstSym = style.layers.findIndex(l => l.type === 'symbol');
+  style.layers.splice(firstSym >= 0 ? firstSym : style.layers.length, 0, {
+    id: 'cr-clouds-layer', type: 'raster', source: 'cr-clouds', maxzoom: 7.6,
+    paint: {
+      'raster-opacity': ['interpolate', ['linear'], ['zoom'], 0, 0.96, 4.5, 0.9, 7.4, 0],
+      'raster-resampling': 'linear', 'raster-fade-duration': 300
+    }
+  });
+
+  // Stylized vector colors appear only as the satellite gives way near city level
+  // Half-strength tint over the satellite through city zooms, full stylized color by street level
+  const fadeIn = (base, z0 = 10.2, z1 = 13.2) => ['interpolate', ['linear'], ['zoom'], z0, 0, z1, base * 0.55, Math.max(z1 + 0.2, 14.8), base];
+  const isRoadLine = id => /^(road|bridge|tunnel)_/.test(id) && !id.includes('rail') && !id.includes('arrow');
   for (const l of style.layers) {
     if (!l.paint) continue;
     // S0 globe ocean -> S5 warm Protomaps beige (#dabe96) -> S7 warm diorama olive-chartreuse turf (#a6b449)
     if (l.id === 'background' && l.type === 'background') {
-      l.paint['background-color'] = ['interpolate', ['linear'], ['zoom'], 2.5, '#0b4b73', 4.8, '#c8be6d', 11.5, '#dabe96', 14.5, '#c5b974', 15.2, '#a6b449'];
-    }
-    if (l.id === 'natural_earth' && l.type === 'raster') {
-      l.paint['raster-opacity'] = ['interpolate', ['linear'], ['zoom'], 0, 0.94, 5, 0.58, 8.2, 0];
+      // Only visible where imagery is still loading: deep ocean blue from space, natural olive near the ground
+      l.paint['background-color'] = ['interpolate', ['linear'], ['zoom'], 0, '#0b2c4f', 6, '#2f4a3a', 10, '#7f8a52', 12.5, '#b8b07a', 14.5, '#c5b974', 15.2, '#a6b449'];
     }
     if (l.id === 'water' && l.type === 'fill') {
-      l.paint['fill-color'] = ['interpolate', ['linear'], ['zoom'], 4, '#0c7fa0', 13, '#0c8fa3', 15.2, '#026e91'];
+      // Satellite ocean (with sea-floor relief) shows from space; crisp deep-blue water takes over regionally
+      l.paint['fill-color'] = ['interpolate', ['linear'], ['zoom'], 5, '#123f6b', 9, '#155a86', 12, '#0f7398', 13.5, '#0c8fa3', 15.2, '#026e91'];
+      // Semi-transparent so real shallows, reefs and sandbars glow turquoise through it
+      l.paint['fill-opacity'] = ['interpolate', ['linear'], ['zoom'], 4.5, 0, 7.5, 0.5, 11, 0.7, 13, 0.95];
     }
-    if (l.type === 'line' && l.id.startsWith('waterway')) l.paint['line-color'] = '#188ba0';
+    if (l.type === 'line' && l.id.startsWith('waterway')) {
+      l.paint['line-color'] = ['interpolate', ['linear'], ['zoom'], 8, '#1f6f9a', 13, '#188ba0'];
+      l.paint['line-opacity'] = fadeIn(1, 7.5, 10);
+    }
+    if (l.type === 'line' && isRoadLine(l.id)) {
+      // Highways appear softly from orbit, full strength by city level
+      l.paint['line-opacity'] = ['interpolate', ['linear'], ['zoom'], 5, 0.22, 8, 0.5, 11, 0.82, 12.5, 1];
+    }
+    if (l.type === 'line' && l.id.startsWith('boundary')) {
+      l.paint['line-color'] = 'rgba(255, 255, 255, 0.42)';
+    }
+    if (l.type === 'fill' && l.id === 'landcover_wetland') {
+      l.paint['fill-opacity'] = fadeIn(0.8, 12, 13.5);
+    }
     if (l.type === 'fill' && l.id === 'park') {
-      l.paint['fill-color'] = ['case', ['in', ['get', 'class'], ['literal', ['national_park','nature_reserve','state_park','protected_area']]], '#55842a', '#8aa33d'];
-      l.paint['fill-opacity'] = 0.92;
+      // Large reserves / national & state parks are NOT drawn (no highlight); the real land underneath shows through.
+      const cls = ['downcase', ['to-string', ['coalesce', ['get', 'class'], '']]];
+      l.filter = ['!', ['any', ...['reserve', 'preserve', 'protect', 'national', 'state_park', 'wilderness', 'forest', 'aboriginal', 'indian', 'tribal'].map(k => ['in', k, cls])]];
+      l.paint['fill-color'] = '#8aa33d';
+      l.paint['fill-outline-color'] = 'rgba(0,0,0,0)';
+      l.paint['fill-opacity'] = fadeIn(0.9);
+    }
+    if (l.id === 'park_outline') {
+      l.layout = Object.assign({}, l.layout, { visibility: 'none' }); // no dashed park borders
     }
     if (l.type === 'fill' && l.id === 'landcover_grass') {
       l.paint['fill-color'] = ['interpolate', ['linear'], ['zoom'], 12, '#b9c46c', 15.0, '#9faa41'];
-      l.paint['fill-opacity'] = 0.94;
+      l.paint['fill-opacity'] = fadeIn(0.94);
     }
     if (l.type === 'fill' && l.id === 'landcover_wood') {
       l.paint['fill-color'] = '#5f7d24';
-      l.paint['fill-opacity'] = 0.94;
+      l.paint['fill-opacity'] = fadeIn(0.94);
     }
     if (l.type === 'fill' && l.id === 'landcover_sand') {
       l.paint['fill-color'] = '#c3b492';
-      l.paint['fill-opacity'] = 0.95;
+      l.paint['fill-opacity'] = fadeIn(0.95);
     }
     if (l.type === 'fill' && l.id === 'landcover_ice') {
       l.paint['fill-color'] = '#e8f1f8';
-      l.paint['fill-opacity'] = 0.95;
+      l.paint['fill-opacity'] = fadeIn(0.95);
     }
     if (l.type === 'fill' && l.id === 'landuse_residential') {
       l.paint['fill-color'] = ['interpolate', ['linear'], ['zoom'], 12, 'rgba(218, 190, 150, 0.35)', 15.1, 'rgba(169, 179, 80, 0.45)'];
+      l.paint['fill-opacity'] = fadeIn(1, 10.5, 12);
     }
     if (l.type === 'fill' && ['landuse_school','landuse_hospital','landuse_cemetery'].includes(l.id)) {
       l.paint['fill-color'] = ['interpolate', ['linear'], ['zoom'], 12, '#cfd68f', 15.1, '#98a642'];
-      l.paint['fill-opacity'] = 0.85;
+      l.paint['fill-opacity'] = fadeIn(0.85);
     }
     if (l.type === 'fill' && l.id === 'landuse_pitch') {
-      l.paint['fill-color'] = '#89a83a'; l.paint['fill-opacity'] = 0.90;
+      l.paint['fill-color'] = '#89a83a'; l.paint['fill-opacity'] = fadeIn(0.90);
     }
     if (l.type === 'fill' && l.id === 'landuse_track') {
-      l.paint['fill-color'] = '#b89670'; l.paint['fill-opacity'] = 0.85;
+      l.paint['fill-color'] = '#b89670'; l.paint['fill-opacity'] = fadeIn(0.85);
     }
 
     // S5 Protomaps gold/cream roads -> S7 warm dark CapitalRift asphalt (#55402d) & alley dirt (#9a7146)
@@ -3872,6 +4117,47 @@ function resizeFX() {
 window.addEventListener('resize', resizeFX);
 resizeFX();
 
+// Screen y of the horizon for the current camera (flat-earth estimate; negative = above the screen)
+function horizonScreenY(H) {
+  if (!map) return -1;
+  const pitch = map.getPitch();
+  const fovDeg = (map.getVerticalFieldOfView ? map.getVerticalFieldOfView() : 36.87) || 36.87;
+  const f = (H / 2) / Math.tan(fovDeg * Math.PI / 360);
+  return H / 2 - f * Math.tan((90 - pitch) * Math.PI / 180);
+}
+
+// Blue daytime sky behind the map once you leave space (MapLibre draws none in globe mode)
+function drawSkyBackdrop() {
+  const W = starCanvas.width, H = starCanvas.height;
+  const hy = Math.max(1, horizonScreenY(H));
+  const g = starCtx.createLinearGradient(0, 0, 0, hy);
+  g.addColorStop(0, '#2b6fbd');
+  g.addColorStop(0.62, '#7fb2e0');
+  g.addColorStop(1, '#d6e7f3');
+  starCtx.fillStyle = g;
+  starCtx.fillRect(0, 0, W, hy);
+  starCtx.fillStyle = '#d6e7f3';
+  starCtx.fillRect(0, hy, W, H - hy);
+}
+
+// Soft atmospheric haze over distant terrain when the camera is tilted (cheap aerial perspective)
+function drawDistanceHaze(z) {
+  if (!map || z < 5.5 || z > 13.6) return;
+  const pitch = map.getPitch();
+  const k = Math.max(0, Math.min(1, (pitch - 28) / 30)) * Math.max(0, Math.min(1, (13.6 - z) / 1.6));
+  if (k <= 0.01) return;
+  const W = fxCanvas.width, H = fxCanvas.height;
+  const hy = horizonScreenY(H);
+  const bottom = hy + H * 0.34;
+  if (bottom <= 0) return;
+  const g = fxCtx.createLinearGradient(0, Math.max(0, hy - 6), 0, bottom);
+  g.addColorStop(0, `rgba(214, 231, 243, ${0.66 * k})`);
+  g.addColorStop(0.35, `rgba(206, 224, 238, ${0.26 * k})`);
+  g.addColorStop(1, 'rgba(206, 224, 238, 0)');
+  fxCtx.fillStyle = g;
+  fxCtx.fillRect(0, Math.max(0, hy - 6), W, bottom - Math.max(0, hy - 6));
+}
+
 function animLoop(now) {
   const cap = S.settings.fpsCap;
   if (cap && cap !== 'Off' && window._lastFrameNow) {
@@ -3913,10 +4199,13 @@ function animLoop(now) {
       starCtx.fillStyle = `rgba(255,255,255,${s.a * (0.7 + 0.3*Math.sin(now*0.002 + s.x*10))})`;
       starCtx.beginPath(); starCtx.arc(s.x * starCanvas.width, s.y * starCanvas.height, s.r, 0, Math.PI*2); starCtx.fill();
     }
+  } else if (map && !S.ui.insideBuildingId) {
+    drawSkyBackdrop();
   }
 
   // FX canvas: Region Info heat-map tint + Street View floating markers (old 2D oval clouds removed!)
   fxCtx.clearRect(0, 0, fxCanvas.width, fxCanvas.height);
+  if (!S.ui.insideBuildingId) drawDistanceHaze(z);
 
   if (S.layers.heatMap && z >= 6 && !S.ui.insideBuildingId) {
     const mode = S.layers.heatMap;
@@ -4255,7 +4544,7 @@ function buildRoadBoundedParcels() {
     }
   }
 
-  // Also exclude open water & Protected National/State Parks so parcels stop cleanly at water/park borders!
+  // Also exclude open water so parcels stop cleanly at shorelines
   const waterRings = [];
   const waterFeats = map.getLayer('water') ? map.queryRenderedFeatures({ layers: ['water'] }) : [];
   for (const wf of waterFeats) {
@@ -4276,22 +4565,11 @@ function buildRoadBoundedParcels() {
   const parkRings = [];
   const parkFeats = map.getLayer('park') ? map.queryRenderedFeatures({ layers: ['park'] }) : [];
   for (const pf of parkFeats) {
-    const cls = String(pf.properties?.class || '').toLowerCase();
-    const nm = String(pf.properties?.name || '');
-    const isProt = ['national_park','nature_reserve','state_park','protected_landscape','protected_area'].includes(cls) ||
-      /national park|state park|nature reserve|forest preserve|wildlife|preserve/i.test(nm);
     const g = pf.geometry;
     const rings = g?.type === 'Polygon' ? [g.coordinates[0]] : (g?.type === 'MultiPolygon' ? g.coordinates.map(p => p[0]) : []);
     for (const r of rings) {
       if (!r || r.length < 4) continue;
-      parkRings.push(r);
-      if (isProt && cutPolys.length < 320) {
-        const dec = decimateCoords(r, 0.00008);
-        if (dec.length >= 4) {
-          if (dec[0][0] !== dec[dec.length-1][0] || dec[0][1] !== dec[dec.length-1][1]) dec.push(dec[0]);
-          cutPolys.push([dec]);
-        }
-      }
+      parkRings.push(r); // parks are normal buildable land; only used for the "near park" price bonus
     }
   }
 
@@ -4304,7 +4582,7 @@ function buildRoadBoundedParcels() {
     for (const r of rings) if (r && r.length >= 4) farmRings.push(r);
   }
 
-  // Subtract road corridors, water, and protected parks cleanly in batches!
+  // Subtract road corridors and water cleanly in batches
   let blocks = [outerBox];
   for (let i = 0; i < cutPolys.length; i += 30) {
     const batch = cutPolys.slice(i, i + 30);
@@ -4384,7 +4662,7 @@ function buildRoadBoundedParcels() {
       let sx = 0, sy = 0, cnt = ring.length - 1;
       for (let i = 0; i < cnt; i++) { sx += ring[i][0]; sy += ring[i][1]; }
       const cLng = sx / cnt, cLat = sy / cnt;
-      // Ensure parcel doesn't drop inside open water or protected park
+      // Ensure parcel doesn't drop inside open water
       if (waterRings.some(wr => pointInRing(cLng, cLat, wr))) continue;
       const pid = `parcel_${Math.round(cLng * 100000)}_${Math.round(cLat * 100000)}`;
       if (seenKeys.has(pid)) continue;
@@ -4520,22 +4798,6 @@ function openMonumentProtectedPanel(lm) {
     <div class="card" style="padding:10px;border-color:rgba(245,158,11,0.45);background:var(--amber-bg);font-size:12px;">
       <strong>🔒 Protected Landmark — Not for Sale</strong><br/>
       World monuments and national landmarks cannot be purchased, and boost nearby foot traffic for surrounding businesses.
-    </div>
-  `;
-  el.classList.add('open');
-}
-
-function openProtectedParkPanel(parkName, parkClass) {
-  const el = document.getElementById('left-tool-panel');
-  el.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-      <div><div style="font-size:11px;color:var(--green);text-transform:uppercase;">Protected Public Land</div><h3 style="margin:0;font-size:16px;">🌲 ${parkName || 'National / State Parkland'}</h3></div>
-      <button class="btn btn-sm" onclick="closeLeftPanel()">✕</button>
-    </div>
-    <span class="tag tag-green">${(parkClass||'Protected Area').replace(/_/g,' ')}</span>
-    <div class="card" style="padding:10px;margin-top:10px;border-color:rgba(34,197,94,0.45);background:var(--green-bg);font-size:12px;">
-      <strong>🚫 Cannot Be Purchased</strong><br/>
-      National Parks, State Parks, and Nature Reserves are protected public conservation lands. Look for nearby vacant urban lots or sectioned farmland to purchase!
     </div>
   `;
   el.classList.add('open');
@@ -4682,27 +4944,7 @@ function handleMapClick(e) {
     return;
   }
 
-  // 6. Check National Parks / State Parks / Nature Reserves -> Protected & unpurchasable!
-  const allPtFeats = map.queryRenderedFeatures(e.point);
-  const parkFeat = allPtFeats.find(f => {
-    const cls = String(f.properties?.class || '').toLowerCase();
-    const nm = String(f.properties?.name || '');
-    return f.sourceLayer === 'park' || f.layer?.id === 'park' ||
-      ['national_park','nature_reserve','state_park','protected_landscape','protected_area'].includes(cls) ||
-      /national park|state park|nature reserve|forest preserve|wildlife|preserve/i.test(nm);
-  });
-  if (parkFeat) {
-    const cls = String(parkFeat.properties?.class || '').toLowerCase();
-    const nm = String(parkFeat.properties?.name || '');
-    const isProtected = ['national_park','nature_reserve','state_park','protected_landscape','protected_area'].includes(cls) ||
-      /national park|state park|nature reserve|forest preserve|wildlife|preserve|monument/i.test(nm);
-    if (isProtected) {
-      openProtectedParkPanel(nm, cls || 'protected_area');
-      return;
-    }
-  }
-
-  // 7. Check pre-existing saved/seed plots by exact polygon hit or proximity
+  // 6. Check pre-existing saved/seed plots by exact polygon hit or proximity
   for (const p of S.plots) {
     if (p.ring ? pointInRing(lng, lat, p.ring) : (Math.hypot(p.lng - lng, p.lat - lat) < (p.isFarmland ? 0.00055 : 0.00022))) {
       openPlotPanel(p.id);
@@ -5948,7 +6190,7 @@ function renderLayersDrawer() {
     ['shoppers','🚶','Shoppers'], ['yourProperty','🟨','Your property'], ['packages','📦','Packages']
   ];
   const worldBtns = wIcons.map(([k,ic,t])=>`<button class="layer-btn ${S.layers[k]?'on':''}" title="${t}" onclick="S.layers['${k}']=!S.layers['${k}'];renderLayersDrawer();rebuildPlotGridOverlay();if(map)map.triggerRepaint()">${ic}</button>`).join('') +
-    `<button class="layer-btn ${S.settings.clouds?'on':''}" title="Clouds" onclick="S.settings.clouds=!S.settings.clouds;renderLayersDrawer()">☁️</button>
+    `<button class="layer-btn ${S.settings.clouds?'on':''}" title="Clouds" onclick="setSetting('clouds',!S.settings.clouds,false);renderLayersDrawer()">☁️</button>
      <button class="layer-btn ${S.settings.shadows?'on':''}" title="Shadows" onclick="S.settings.shadows=!S.settings.shadows;renderLayersDrawer();if(map)map.triggerRepaint()">🌓</button>
      <button class="layer-btn ${S.layers.heatMap==='power'?'on':''}" title="Power Overlay" onclick="S.layers.heatMap=S.layers.heatMap==='power'?null:'power';renderLayersDrawer()">⚡</button>
      <button class="layer-btn ${S.layers.heatMap==='wind'?'on':''}" title="Wind Overlay" onclick="S.layers.heatMap=S.layers.heatMap==='wind'?null:'wind';renderLayersDrawer()">💨</button>
@@ -6370,10 +6612,10 @@ function setSetting(key, val, rebuild = false) {
   S.settings[key] = val;
   if (key === 'preset') {
     const pMap = {
-      Low:    { shadows:false, shadowRes:1024, bloom:false, ao:false, waterGlint:false, bounceLight:false, gi:'Off', reflections:'Off', softShadows:'Off', pedCrowds:'Light', carTraffic:'Light', detailDist:0.5 },
-      Medium: { shadows:true,  shadowRes:1024, bloom:false, ao:true,  waterGlint:true,  bounceLight:true,  gi:'Medium', reflections:'Low', softShadows:'Low', pedCrowds:'Normal', carTraffic:'Normal', detailDist:0.75 },
-      High:   { shadows:true,  shadowRes:2048, bloom:true,  ao:true,  waterGlint:true,  bounceLight:true,  gi:'High', reflections:'Medium', softShadows:'Medium', pedCrowds:'Normal', carTraffic:'Normal', detailDist:1 },
-      Ultra:  { shadows:true,  shadowRes:4096, bloom:true,  ao:true,  waterGlint:true,  bounceLight:true,  gi:'Ultra', reflections:'High', softShadows:'High', pedCrowds:'Busy', carTraffic:'Busy', detailDist:1.5 }
+      Low:    { shadows:false, shadowRes:1024, bloom:false, ao:false, waterGlint:false, bounceLight:false, gi:'Off', reflections:'Off', softShadows:'Off', pedCrowds:'Light', carTraffic:'Light', detailDist:0.5, terrainRelief:false },
+      Medium: { shadows:true,  shadowRes:1024, bloom:false, ao:true,  waterGlint:true,  bounceLight:true,  gi:'Medium', reflections:'Low', softShadows:'Low', pedCrowds:'Normal', carTraffic:'Normal', detailDist:0.75, terrainRelief:true },
+      High:   { shadows:true,  shadowRes:2048, bloom:true,  ao:true,  waterGlint:true,  bounceLight:true,  gi:'High', reflections:'Medium', softShadows:'Medium', pedCrowds:'Normal', carTraffic:'Normal', detailDist:1, terrainRelief:true },
+      Ultra:  { shadows:true,  shadowRes:4096, bloom:true,  ao:true,  waterGlint:true,  bounceLight:true,  gi:'Ultra', reflections:'High', softShadows:'High', pedCrowds:'Busy', carTraffic:'Busy', detailDist:1.5, terrainRelief:true }
     }[val];
     if (pMap) Object.assign(S.settings, pMap);
   }
@@ -6432,6 +6674,16 @@ function applyGraphicsAndVisualSettings(rebuild = false) {
     if (window._lastRelVis !== relVis && map.getLayer('cr-hillshade')) {
       window._lastRelVis = relVis;
       map.setLayoutProperty('cr-hillshade', 'visibility', relVis);
+    }
+    if (window._lastTerrainSetting !== relVis) {
+      window._lastTerrainSetting = relVis;
+      window._terrainEx = null;
+      updateEarthTerrain();
+    }
+    const cloudVis = s.clouds !== false ? 'visible' : 'none';
+    if (window._lastCloudVis !== cloudVis && map.getLayer('cr-clouds-layer')) {
+      window._lastCloudVis = cloudVis;
+      map.setLayoutProperty('cr-clouds-layer', 'visibility', cloudVis);
     }
     const wgOp = s.waterGlint !== false ? 0.55 : 0.0;
     if (window._lastWgOp !== wgOp && map.getLayer('cr-water-shore')) {
