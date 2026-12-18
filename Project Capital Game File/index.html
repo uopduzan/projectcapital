@@ -3919,6 +3919,13 @@ function planCityStream() {
   const deadline = performance.now() + 7;
   const bTiles = tileFeatures('building', null, processBuildingTile, deadline);
   if (!bTiles.complete) STREAM.dirty = true;
+  // Right after a long jump the new tiles may not be drawn yet; if they come from MapLibre's memory no
+  // "tile loaded" event follows, so keep re-planning (for a few seconds) until the tile under the camera is in
+  const ctx = lng2tile(center.lng, 14), cty = lat2tile(center.lat, 14), ctk = ctx + '/' + cty;
+  if (!bTiles.some(r => r.z === 14 && r.x === ctx && r.y === cty)) {
+    if (STREAM.waitTile !== ctk) { STREAM.waitTile = ctk; STREAM.waitSince = performance.now(); }
+    if (performance.now() - STREAM.waitSince < 6000) STREAM.dirty = true;
+  }
   const b = map.getBounds();
   // Render distance follows the Detail distance setting (Low ~2.3 km ... Ultra ~3.5 km in every direction)
   const rs = 0.75 + 0.5 * Math.min(1.5, Math.max(0.5, Number(S.settings.detailDist) || 1));
