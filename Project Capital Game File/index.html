@@ -1093,7 +1093,7 @@ function createDefaultState() {
       gpuBudget:100, cpuBudget:100, fov:40, lightingMode:'Full', shadows:true, shadowRes:2048,
       shadowCascades:true, movingShadows:'Sun', cropShadows:true, grassDetail:true,
       volumetricLight:true, volumetricQuality:'High', godRays:true, bloom:true, ao:true,
-      waterGlint:true, aa:true, terrainRelief:true, cartMinigames3D:true,
+      waterGlint:true, aa:true, terrainRelief:true, worldLook:'Stylized', cartMinigames3D:true,
       gi:'Ultra', bounceLight:true, softShadows:'High', reflections:'High', clouds:true, cloudQuality:'High',
       taa:true, sharpening:'Medium', toneCurve:'Filmic', eyeAdaptation:true, colourStyle:'Natural',
       pedCrowds:'Normal', carTraffic:'Normal', ambientFigures:true, chimneySmoke:true, trees:true, detailDist:1,
@@ -1456,72 +1456,217 @@ function cloudDateUTC() {
   return new Date(Date.now() - 30 * 3600 * 1000).toISOString().slice(0, 10);
 }
 
-// crclouds://z/x/y -> fetch NASA VIIRS true color, keep only bright, colorless pixels (clouds,
-// plus real winter snow), make everything else transparent. Runs once per tile, ~40 tiles total.
+// ---- shared tile-processing helpers ------------------------------------------------------------
+function crNewCanvas(w, h) {
+  return typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(w, h) : Object.assign(document.createElement('canvas'), { width: w, height: h });
+}
+async function crCanvasToTile(cv) {
+  const blob = cv.convertToBlob ? await cv.convertToBlob({ type: 'image/png' }) : await new Promise(r => cv.toBlob(r, 'image/png'));
+  return { data: await blob.arrayBuffer() };
+}
+async function crEmptyTile() {
+  if (!window._emptyCloudTile) {
+    const c = Object.assign(document.createElement('canvas'), { width: 1, height: 1 });
+    window._emptyCloudTile = await (await new Promise(r => c.toBlob(r, 'image/png'))).arrayBuffer();
+  }
+  return { data: window._emptyCloudTile.slice(0) };
+}
+async function crFetchPixels(url, signal) {
+  const res = await fetch(url, { signal });
+  if (!res.ok) throw new Error('tile ' + res.status);
+  const bmp = await createImageBitmap(await res.blob());
+  const cv = crNewCanvas(bmp.width, bmp.height);
+  const ctx = cv.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(bmp, 0, 0);
+  return { cv, ctx, img: ctx.getImageData(0, 0, bmp.width, bmp.height), w: bmp.width, h: bmp.height };
+}
+// Separable box blur of a Float32 field (edge-clamped)
+function crBoxBlur(A, w, h, R) {
+  const T = new Float32Array(w * h), B = new Float32Array(w * h), n = 2 * R + 1;
+  for (let y = 0; y < h; y++) {
+    const row = y * w; let acc = 0;
+    for (let k = -R; k <= R; k++) acc += A[row + Math.min(w - 1, Math.max(0, k))];
+    for (let x = 0; x < w; x++) {
+      T[row + x] = acc / n;
+      acc += A[row + Math.min(w - 1, x + R + 1)] - A[row + Math.max(0, x - R)];
+    }
+  }
+  for (let x = 0; x < w; x++) {
+    let acc = 0;
+    for (let k = -R; k <= R; k++) acc += T[Math.min(h - 1, Math.max(0, k)) * w + x];
+    for (let y = 0; y < h; y++) {
+      B[y * w + x] = acc / n;
+      acc += T[Math.min(h - 1, y + R + 1) * w + x] - T[Math.max(0, y - R) * w + x];
+    }
+  }
+  return B;
+}
+const crSmooth = (e0, e1, v) => { const t = Math.max(0, Math.min(1, (v - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
+
+// ---- REAL + TOON CLOUDS from yesterday's NASA VIIRS pass ----------------------------------------
+// crclouds://real/z/x/y  photo-like clouds (Realistic Earth look)
+// crclouds://toon/z/x/y  puffy cartoon clouds with a soft drop shadow (Stylized globe look)
 function registerCloudProtocol() {
   if (window._cloudProtocolReady || !maplibregl.addProtocol) return;
   window._cloudProtocolReady = true;
-  const emptyTile = async () => {
-    if (!window._emptyCloudTile) {
-      const c = Object.assign(document.createElement('canvas'), { width: 1, height: 1 });
-      window._emptyCloudTile = await (await new Promise(r => c.toBlob(r, 'image/png'))).arrayBuffer();
-    }
-    return { data: window._emptyCloudTile.slice(0) };
-  };
   maplibregl.addProtocol('crclouds', async (params, abortController) => {
     try { return await buildCloudTile(params, abortController); }
-    catch (err) { if (err && err.name === 'AbortError') throw err; return emptyTile(); }
+    catch (err) { if (err && err.name === 'AbortError') throw err; return crEmptyTile(); }
   });
   async function buildCloudTile(params, abortController) {
-    const m = params.url.match(/crclouds:\/\/(\d+)\/(\d+)\/(\d+)/);
+    const m = params.url.match(/crclouds:\/\/(?:(real|toon)\/)?(\d+)\/(\d+)\/(\d+)/);
     if (!m) throw new Error('bad cloud tile url');
-    const [z, x, y] = [Number(m[1]), Number(m[2]), Number(m[3])];
-    const url = `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_NOAA20_CorrectedReflectance_TrueColor/default/${cloudDateUTC()}/GoogleMapsCompatible_Level9/${z}/${y}/${x}.jpg`;
-    const res = await fetch(url, { signal: abortController.signal });
-    if (!res.ok) throw new Error('cloud tile ' + res.status);
-    const bmp = await createImageBitmap(await res.blob());
-    const w = bmp.width, h = bmp.height;
-    const cv = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(w, h) : Object.assign(document.createElement('canvas'), { width: w, height: h });
-    const ctx = cv.getContext('2d', { willReadFrequently: true });
-    ctx.drawImage(bmp, 0, 0);
-    const img = ctx.getImageData(0, 0, w, h);
+    const style = m[1] || 'real';
+    const [z, x, y] = [Number(m[2]), Number(m[3]), Number(m[4])];
+    // Toon clouds use the M11-I2-I1 false-color bands: water clouds are white there while snow and ice
+    // show cyan, so winter snowfields are not mistaken for giant cloud blankets
+    const layer = style === 'toon' ? 'VIIRS_NOAA20_CorrectedReflectance_BandsM11-I2-I1' : 'VIIRS_NOAA20_CorrectedReflectance_TrueColor';
+    const url = `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/${layer}/default/${cloudDateUTC()}/GoogleMapsCompatible_Level9/${z}/${y}/${x}.jpg`;
+    const { cv, ctx, img, w, h } = await crFetchPixels(url, abortController.signal);
     const d = img.data;
-    const A = new Float32Array(w * h);
+    const A = new Float32Array(w * h), L = new Float32Array(w * h);
+    const lo = style === 'toon' ? 108 : 128, span = style === 'toon' ? 90 : 92;
     for (let i = 0, p = 0; i < d.length; i += 4, p++) {
       const r = d[i], g = d[i + 1], b = d[i + 2];
       const mn = Math.min(r, g, b), mx = Math.max(r, g, b);
-      let a = (mn - 128) / 92;                        // brightness of the darkest channel = whiteness
-      a = a <= 0 ? 0 : a >= 1 ? 1 : a * a * (3 - 2 * a);
-      const sat = (mx - mn) / (mx + 1);               // colored land (deserts, fields) is not cloud
-      a *= Math.max(0, Math.min(1, 1 - (sat - 0.10) / 0.16));
-      const lum = 0.3 * r + 0.59 * g + 0.11 * b;
-      d[i] = Math.min(255, lum * 0.9 + 26);
-      d[i + 1] = Math.min(255, lum * 0.92 + 26);
-      d[i + 2] = Math.min(255, lum * 0.94 + 30);
+      let a = crSmooth(0, 1, (mn - lo) / span);              // whiteness of the darkest channel
+      const sat = (mx - mn) / (mx + 1);                       // colored land (deserts, fields) is not cloud
+      a *= style === 'toon'
+        ? Math.max(0, Math.min(1, 1 - (sat - 0.2) / 0.2))      // pale-cyan ice clouds pass, saturated cyan snow does not
+        : Math.max(0, Math.min(1, 1 - (sat - 0.10) / 0.16));
       A[p] = a;
+      L[p] = 0.3 * r + 0.59 * g + 0.11 * b;
     }
-    // Feather edges (swath gaps, polar-night line, cloud borders) with a separable box blur
-    const R = 4, T = new Float32Array(w * h), B = new Float32Array(w * h);
-    for (let yy = 0; yy < h; yy++) {
-      let acc = 0; const row = yy * w;
-      for (let xx = -R; xx < w; xx++) {
-        if (xx + R < w) acc += A[row + xx + R];
-        if (xx - R - 1 >= 0) acc -= A[row + xx - R - 1];
-        if (xx >= 0) T[row + xx] = acc / (2 * R + 1);
+    if (style === 'toon') {
+      // Blur hard, then threshold: wisps vanish, big cloud masses become rounded cotton-ball blobs
+      const B = crBoxBlur(crBoxBlur(A, w, h, 4), w, h, 4);
+      const C = new Float32Array(w * h);
+      for (let p = 0; p < w * h; p++) C[p] = crSmooth(0.34, 0.48, B[p]);
+      const at = (F, xx, yy) => F[Math.min(h - 1, Math.max(0, yy)) * w + Math.min(w - 1, Math.max(0, xx))];
+      for (let yy = 0; yy < h; yy++) {
+        for (let xx = 0; xx < w; xx++) {
+          const p = yy * w + xx, i = p * 4;
+          const c = C[p];
+          // Lit from the upper-left: puff cores bright white, lower-right rims soft blue-grey
+          const core = crSmooth(0.42, 0.78, at(B, xx - 3, yy - 3));
+          const cr = 196 + 59 * core, cg = 210 + 45 * core, cb = 228 + 27 * core;
+          // Soft drop shadow cast down-right onto the globe
+          const sh = crSmooth(0.36, 0.55, at(B, xx - 6, yy - 7)) * 0.26 * (1 - c);
+          const aOut = c * 0.96 + sh;
+          if (aOut <= 0.002) { d[i + 3] = 0; continue; }
+          d[i] = (cr * c * 0.96 + 26 * sh) / aOut;
+          d[i + 1] = (cg * c * 0.96 + 38 * sh) / aOut;
+          d[i + 2] = (cb * c * 0.96 + 70 * sh) / aOut;
+          d[i + 3] = Math.min(255, aOut * 255);
+        }
+      }
+    } else {
+      // Feather edges (swath gaps, polar-night line, cloud borders) with a box blur
+      const B = crBoxBlur(A, w, h, 4);
+      for (let p = 0; p < w * h; p++) {
+        const lum = L[p], i = p * 4;
+        d[i] = Math.min(255, lum * 0.9 + 26);
+        d[i + 1] = Math.min(255, lum * 0.92 + 26);
+        d[i + 2] = Math.min(255, lum * 0.94 + 30);
+        d[i + 3] = Math.min(A[p], B[p] * 1.6) * 236;
       }
     }
-    for (let xx = 0; xx < w; xx++) {
-      let acc = 0;
-      for (let yy = -R; yy < h; yy++) {
-        if (yy + R < h) acc += T[(yy + R) * w + xx];
-        if (yy - R - 1 >= 0) acc -= T[(yy - R - 1) * w + xx];
-        if (yy >= 0) B[yy * w + xx] = acc / (2 * R + 1);
-      }
-    }
-    for (let p = 0; p < w * h; p++) d[p * 4 + 3] = Math.min(A[p], B[p] * 1.6) * 236;
     ctx.putImageData(img, 0, 0);
-    const blob = cv.convertToBlob ? await cv.convertToBlob({ type: 'image/png' }) : await new Promise(r => cv.toBlob(r, 'image/png'));
-    return { data: await blob.arrayBuffer() };
+    return crCanvasToTile(cv);
+  }
+}
+
+// ---- STYLIZED "STORE-BOUGHT GLOBE" PAINTER -------------------------------------------------------
+// crglobe://z/x/y  -> NASA Blue Marble colors simplified into flat, vivid painted regions,
+// mountains tinted brown -> white by real elevation, oceans in classic depth bands from real bathymetry.
+const GLOBE_LAND_PALETTE = [
+  // [Blue Marble source color] -> [painted globe color]
+  [[26, 38, 12],   [38, 118, 52]],    // tropical / boreal forest -> deep green
+  [[45, 53, 25],   [72, 150, 62]],    // temperate forest & farmland -> green
+  [[63, 58, 33],   [128, 176, 76]],   // mixed farmland / monsoon -> fresh green
+  [[78, 76, 43],   [160, 196, 92]],   // grassland / prairie -> light green
+  [[70, 56, 34],   [176, 176, 84]],   // savanna -> olive
+  [[95, 82, 49],   [206, 194, 108]],  // steppe -> yellow-ochre
+  [[125, 107, 72], [214, 182, 120]],  // dry highland -> tan
+  [[140, 120, 92], [226, 194, 128]],  // arid plain -> warm sand
+  [[160, 128, 88], [232, 186, 112]],  // sahel / kalahari -> orange sand
+  [[182, 157, 120],[240, 210, 150]],  // desert -> light sand
+  [[205, 175, 134],[246, 224, 170]],  // bright erg -> pale sand
+  [[105, 61, 36],  [204, 122, 70]],   // red desert (outback) -> terracotta
+  [[140, 142, 134],[188, 198, 178]],  // tundra -> grey-green
+  [[215, 210, 202],[232, 236, 238]],  // high snowfields -> light snow
+  [[248, 250, 250],[250, 252, 255]]   // ice caps -> white
+];
+const GLOBE_OCEAN_BANDS = [ // [max depth m (negative), color]
+  [-6000, [26, 72, 146]], [-4000, [33, 88, 162]], [-2500, [44, 106, 178]],
+  [-1000, [62, 130, 198]], [-200, [98, 164, 218]], [1e9, [150, 206, 236]]
+];
+function registerGlobeProtocol() {
+  if (window._globeProtocolReady || !maplibregl.addProtocol) return;
+  window._globeProtocolReady = true;
+  maplibregl.addProtocol('crglobe', async (params, abortController) => {
+    try { return await buildGlobeTile(params, abortController); }
+    catch (err) { if (err && err.name === 'AbortError') throw err; return crEmptyTile(); }
+  });
+  async function buildGlobeTile(params, abortController) {
+    const m = params.url.match(/crglobe:\/\/(\d+)\/(\d+)\/(\d+)/);
+    if (!m) throw new Error('bad globe tile url');
+    const [z, x, y] = [Number(m[1]), Number(m[2]), Number(m[3])];
+    const colorUrl = `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/BlueMarble_ShadedRelief_Bathymetry/default/GoogleMapsCompatible_Level8/${z}/${y}/${x}.jpeg`;
+    const demUrl = EARTH_SAT.dem.replace('{z}', z).replace('{x}', x).replace('{y}', y);
+    const [col, dem] = await Promise.all([
+      crFetchPixels(colorUrl, abortController.signal),
+      crFetchPixels(demUrl, abortController.signal).catch(() => null)
+    ]);
+    const { cv, ctx, img, w, h } = col;
+    const d = img.data, N = w * h;
+    // Light blur of the source colors so regions read as clean painted areas, not photo noise
+    const R0 = new Float32Array(N), G0 = new Float32Array(N), B0 = new Float32Array(N);
+    for (let p = 0; p < N; p++) { R0[p] = d[p * 4]; G0[p] = d[p * 4 + 1]; B0[p] = d[p * 4 + 2]; }
+    const R = crBoxBlur(R0, w, h, 2), G = crBoxBlur(G0, w, h, 2), Bc = crBoxBlur(B0, w, h, 2);
+    const E = dem && dem.w === w && dem.h === h ? dem.img.data : null;
+    const elev = p => E ? (E[p * 4] * 256 + E[p * 4 + 1] + E[p * 4 + 2] / 256) - 32768 : 0;
+    const T2 = 2 * 20 * 20;
+    for (let p = 0; p < N; p++) {
+      const i = p * 4;
+      const r = R0[p], g = G0[p], b = B0[p];
+      const e = elev(p);
+      const isWater = (b > r + 16 && b >= g - 6) || (E && e < -30 && b > r);
+      let or, og, ob;
+      if (isWater) {
+        // Classic globe ocean: light shelf -> deep navy, banded by real depth (fallback: brightness)
+        const depth = E ? e : (0.3 * r + 0.59 * g + 0.11 * b) < 30 ? -5000 : -800;
+        let band = GLOBE_OCEAN_BANDS[GLOBE_OCEAN_BANDS.length - 1][1];
+        for (const [maxD, c] of GLOBE_OCEAN_BANDS) { if (depth <= maxD) { band = c; break; } }
+        [or, og, ob] = band;
+      } else {
+        // Soft nearest-palette mapping: flat painted regions with gentle blends at borders
+        const sr = R[p], sg = G[p], sb = Bc[p];
+        let wsum = 0, ar = 0, ag = 0, ab = 0, best = 1e9, bi = 0;
+        for (let k = 0; k < GLOBE_LAND_PALETTE.length; k++) {
+          const [s, o] = GLOBE_LAND_PALETTE[k];
+          const dr = sr - s[0], dg = sg - s[1], db = sb - s[2];
+          const dist = 0.9 * dr * dr + 1.2 * dg * dg + 0.7 * db * db;
+          if (dist < best) { best = dist; bi = k; }
+          const wt = Math.exp(-dist / T2);
+          wsum += wt; ar += wt * o[0]; ag += wt * o[1]; ab += wt * o[2];
+        }
+        if (wsum > 1e-4) { or = ar / wsum; og = ag / wsum; ob = ab / wsum; }
+        else { [or, og, ob] = GLOBE_LAND_PALETTE[bi][1]; }
+        // Physical-globe mountain tints from real elevation: brown highlands, white peaks
+        if (E && e > 1100) {
+          const k1 = crSmooth(1100, 2800, e) * 0.55;
+          or += (178 - or) * k1; og += (128 - og) * k1; ob += (82 - ob) * k1;
+          const k2 = crSmooth(2800, 4400, e) * 0.45;
+          or += (142 - or) * k2; og += (104 - og) * k2; ob += (76 - ob) * k2;
+          const k3 = crSmooth(4900, 6000, e) * 0.85;
+          or += (246 - or) * k3; og += (247 - og) * k3; ob += (244 - ob) * k3;
+        }
+      }
+      d[i] = or; d[i + 1] = og; d[i + 2] = ob; d[i + 3] = 255;
+    }
+    ctx.putImageData(img, 0, 0);
+    return crCanvasToTile(cv);
   }
 }
 
@@ -1543,7 +1688,7 @@ function terrainExaggerationForZoom(z) {
 // change is queued to run right after the current frame.
 function updateEarthTerrain() {
   if (!map || !map.getSource || !map.getSource('cr-terrain-dem')) return;
-  const on = S.settings.terrainRelief !== false && !S.ui.insideBuildingId;
+  const on = S.settings.terrainRelief !== false && !S.ui.insideBuildingId && currentWorldLook() === 'Realistic';
   const ex = on ? Math.round(terrainExaggerationForZoom(map.getZoom()) * 50) / 50 : 0;
   if (ex === window._terrainEx) return;
   window._terrainEx = ex;
@@ -1582,6 +1727,7 @@ function autoTiltForZoom(z) {
 
 async function initRealWorldMap() {
   registerCloudProtocol();
+  registerGlobeProtocol();
   let styleJson;
   try {
     const res = await fetch('https://tiles.openfreemap.org/styles/liberty');
@@ -1757,7 +1903,7 @@ async function initRealWorldMap() {
         source: 'openmaptiles',
         'source-layer': 'landcover',
         filter: ['in', ['get', 'class'], ['literal', ['rock', 'scree', 'shingle', 'bare_rock']]],
-        paint: { 'fill-color': '#938b7c', 'fill-opacity': ['interpolate', ['linear'], ['zoom'], 10.2, 0, 13.2, 0.88] }
+        paint: { 'fill-color': '#938b7c', 'fill-opacity': registerLookPaint('cr-landcover-rock', 'fill-opacity', ['interpolate', ['linear'], ['zoom'], 8, 0, 10.5, 0.88], ['interpolate', ['linear'], ['zoom'], 10.2, 0, 13.2, 0.88]) }
       }, beforeRoad);
 
       map.addLayer({
@@ -1766,7 +1912,7 @@ async function initRealWorldMap() {
         source: 'openmaptiles',
         'source-layer': 'landuse',
         filter: ['in', ['get', 'class'], ['literal', ['commercial', 'industrial', 'retail', 'railway']]],
-        paint: { 'fill-color': ['case', ['==', ['get', 'class'], 'industrial'], '#b89670', '#bfa279'], 'fill-opacity': ['interpolate', ['linear'], ['zoom'], 10.5, 0, 13.2, 0.65] }
+        paint: { 'fill-color': ['case', ['==', ['get', 'class'], 'industrial'], '#b89670', '#bfa279'], 'fill-opacity': registerLookPaint('cr-urban-plaza', 'fill-opacity', ['interpolate', ['linear'], ['zoom'], 8.5, 0, 11, 0.65], ['interpolate', ['linear'], ['zoom'], 10.5, 0, 13.2, 0.65]) }
       }, beforeRoad);
 
       map.addLayer({
@@ -1777,7 +1923,7 @@ async function initRealWorldMap() {
         filter: ['==', ['get', 'class'], 'farmland'],
         paint: {
           'fill-color': '#8da43c',
-          'fill-opacity': ['interpolate', ['linear'], ['zoom'], 10.2, 0, 13.2, 0.7, 15, 0.82],
+          'fill-opacity': registerLookPaint('cr-farmland', 'fill-opacity', ['interpolate', ['linear'], ['zoom'], 7.5, 0, 10, 0.72, 15, 0.82], ['interpolate', ['linear'], ['zoom'], 10.2, 0, 13.2, 0.7, 15, 0.82]),
           'fill-outline-color': 'rgba(182, 206, 94, 0.45)'
         }
       }, beforeRoad);
@@ -1849,6 +1995,7 @@ async function initRealWorldMap() {
     });
 
     // Add Three.js 3D WebGL Street Layer (textured buildings, landmarks, sun shadows, 3D cars, Pizza Cart, crates)
+    applyWorldLook(true);
     setupThreeWorldLayer();
     map.addLayer(threeLayer);
     syncPlotsGeoJSON();
@@ -1886,7 +2033,7 @@ async function initRealWorldMap() {
       // Lean the camera toward the horizon as you descend so mountains read in 3D
       if (!window._userAdjustedPitch && !S.ui.insideBuildingId && !S.ui.activeModal) {
         const zNow = map.getZoom();
-        const target = autoTiltForZoom(zNow);
+        const target = currentWorldLook() === 'Realistic' ? autoTiltForZoom(zNow) : 0; // Stylized keeps the classic flat camera
         const b = map.getBearing();
         if (zNow < 6 && Math.abs(b) > 4) map.easeTo({ pitch: target, bearing: 0, duration: 900 });
         else if (Math.abs(map.getPitch() - target) > 7) map.easeTo({ pitch: target, duration: 750 });
@@ -1924,20 +2071,98 @@ async function initRealWorldMap() {
   });
 }
 
+/* ============================================================================
+   WORLD LOOK: "Stylized" (default store-bought globe, light on any laptop) vs
+   "Realistic" (satellite Earth, real clouds, 3D mountains). Settings -> Graphics -> World look,
+   and the Ultra preset switches to Realistic.
+   ============================================================================ */
+function currentWorldLook() {
+  return (S && S.settings && S.settings.worldLook === 'Realistic') ? 'Realistic' : 'Stylized';
+}
+const WORLD_LOOK_PAINT = [];   // { id, prop, s: stylized value, r: realistic value }
+const WORLD_LOOK_LAYERS = {
+  Stylized: ['cr-globe-toon', 'cr-clouds-toon-layer'],
+  Realistic: ['cr-sat-bluemarble', 'cr-sat-s2', 'cr-clouds-layer']
+};
+const HILLSHADE_LOOK = {
+  // Embossed "you can feel the mountains" relief over the painted globe
+  Stylized: { minzoom: 2, paint: {
+    'hillshade-exaggeration': ['interpolate', ['linear'], ['zoom'], 2, 0.62, 6, 0.6, 10, 0.5, 14, 0.36, 16, 0.28],
+    'hillshade-highlight-color': 'rgba(255, 252, 236, 0.55)',
+    'hillshade-shadow-color': 'rgba(48, 40, 78, 0.55)',
+    'hillshade-accent-color': 'rgba(70, 58, 44, 0.22)'
+  } },
+  Realistic: { minzoom: 5, paint: {
+    'hillshade-exaggeration': ['interpolate', ['linear'], ['zoom'], 5, 0.14, 9, 0.24, 12, 0.34, 16, 0.28],
+    'hillshade-highlight-color': 'rgba(255, 246, 226, 0.32)',
+    'hillshade-shadow-color': 'rgba(22, 34, 48, 0.7)',
+    'hillshade-accent-color': 'rgba(38, 54, 46, 0.45)'
+  } }
+};
+function registerLookPaint(id, prop, sVal, rVal) {
+  WORLD_LOOK_PAINT.push({ id, prop, s: sVal, r: rVal });
+  return currentWorldLook() === 'Realistic' ? rVal : sVal;
+}
+function applyWorldLook(force = false) {
+  if (!map || !map.getLayer || !map.getLayer('cr-globe-toon')) return;
+  const look = currentWorldLook();
+  const cloudsOn = S.settings.clouds !== false;
+  const key = look + '|' + cloudsOn;
+  if (!force && window._appliedLookKey === key) return;
+  const lookChanged = window._appliedLook && window._appliedLook !== look;
+  window._appliedLookKey = key;
+  window._appliedLook = look;
+  for (const e of WORLD_LOOK_PAINT) {
+    if (!map.getLayer(e.id)) continue;
+    try { map.setPaintProperty(e.id, e.prop, look === 'Realistic' ? e.r : e.s); } catch (err) {}
+  }
+  for (const [lk, ids] of Object.entries(WORLD_LOOK_LAYERS)) {
+    for (const id of ids) {
+      if (!map.getLayer(id)) continue;
+      const show = lk === look && (!id.includes('clouds') || cloudsOn);
+      map.setLayoutProperty(id, 'visibility', show ? 'visible' : 'none');
+    }
+  }
+  if (map.getLayer('cr-hillshade')) {
+    const hs = HILLSHADE_LOOK[look];
+    map.setLayerZoomRange('cr-hillshade', hs.minzoom, 24);
+    for (const [p, v] of Object.entries(hs.paint)) map.setPaintProperty('cr-hillshade', p, v);
+  }
+  window._terrainEx = null;
+  updateEarthTerrain();
+  // Leaving Realistic: lay the camera flat again unless the player tilted it themselves
+  if (lookChanged && look === 'Stylized' && !window._userAdjustedPitch && map.getZoom() < 13.8 && map.getPitch() > 1) {
+    map.easeTo({ pitch: 0, duration: 600 });
+  }
+}
+
 function applyMapStyle(style) {
   style.light = { anchor: 'viewport', color: '#ffe8c8', intensity: 0.48, position: [1.5, 48, 32] };
 
   // Satellite + cloud sources
   style.sources['cr-bluemarble'] = { type: 'raster', tiles: [EARTH_SAT.blueMarble], tileSize: 256, maxzoom: 8 };
   style.sources['cr-s2'] = { type: 'raster', tiles: [EARTH_SAT.s2], tileSize: 256, maxzoom: 12 }; // soft, painterly by city level
-  style.sources['cr-clouds'] = { type: 'raster', tiles: ['crclouds://{z}/{x}/{y}'], tileSize: 256, maxzoom: 6 };
+  style.sources['cr-clouds'] = { type: 'raster', tiles: ['crclouds://real/{z}/{x}/{y}'], tileSize: 256, maxzoom: 6 };
+  // Stylized look: painted store-globe + cartoon clouds (both built in the browser from NASA tiles)
+  style.sources['cr-toonglobe'] = { type: 'raster', tiles: ['crglobe://{z}/{x}/{y}'], tileSize: 256, maxzoom: 8 };
+  style.sources['cr-clouds-toon'] = { type: 'raster', tiles: ['crclouds://toon/{z}/{x}/{y}'], tileSize: 256, maxzoom: 5 };
+  const look0 = currentWorldLook();
+  const vis = lk => ({ visibility: lk === look0 ? 'visible' : 'none' });
   // The pale Natural Earth relief was the source of the zoomed-out "whitewash"
   style.layers = style.layers.filter(l => l.id !== 'natural_earth');
   delete style.sources.ne2_shaded;
   const bgIdx = style.layers.findIndex(l => l.id === 'background');
   style.layers.splice(bgIdx + 1, 0,
     {
-      id: 'cr-sat-bluemarble', type: 'raster', source: 'cr-bluemarble', maxzoom: 9,
+      // Painted globe stays under the vector map as a soft regional color wash down to city level
+      id: 'cr-globe-toon', type: 'raster', source: 'cr-toonglobe', maxzoom: 14.8, layout: vis('Stylized'),
+      paint: {
+        'raster-opacity': ['interpolate', ['linear'], ['zoom'], 8, 1, 11, 0.85, 13.2, 0.5, 14.6, 0],
+        'raster-resampling': 'linear', 'raster-fade-duration': 200
+      }
+    },
+    {
+      id: 'cr-sat-bluemarble', type: 'raster', source: 'cr-bluemarble', maxzoom: 9, layout: vis('Realistic'),
       paint: {
         'raster-opacity': ['interpolate', ['linear'], ['zoom'], 6.5, 1, 8.6, 0],
         'raster-saturation': 0.34, 'raster-contrast': 0.14,
@@ -1946,7 +2171,7 @@ function applyMapStyle(style) {
       }
     },
     {
-      id: 'cr-sat-s2', type: 'raster', source: 'cr-s2', minzoom: 6, maxzoom: 14.8,
+      id: 'cr-sat-s2', type: 'raster', source: 'cr-s2', minzoom: 6, maxzoom: 14.8, layout: vis('Realistic'),
       paint: {
         'raster-opacity': ['interpolate', ['linear'], ['zoom'], 6, 0, 7.6, 1, 11.8, 1, 13.4, 0.62, 14.7, 0],
         // Balanced grade: lifts dark forests into vivid greens without turning red rock neon
@@ -1959,43 +2184,63 @@ function applyMapStyle(style) {
   // Real clouds sit above the land and roads but under labels
   const firstSym = style.layers.findIndex(l => l.type === 'symbol');
   style.layers.splice(firstSym >= 0 ? firstSym : style.layers.length, 0, {
-    id: 'cr-clouds-layer', type: 'raster', source: 'cr-clouds', maxzoom: 7.6,
+    id: 'cr-clouds-layer', type: 'raster', source: 'cr-clouds', maxzoom: 7.6, layout: vis('Realistic'),
     paint: {
       'raster-opacity': ['interpolate', ['linear'], ['zoom'], 0, 0.96, 4.5, 0.9, 7.4, 0],
+      'raster-resampling': 'linear', 'raster-fade-duration': 300
+    }
+  }, {
+    id: 'cr-clouds-toon-layer', type: 'raster', source: 'cr-clouds-toon', maxzoom: 7.2, layout: vis('Stylized'),
+    paint: {
+      'raster-opacity': ['interpolate', ['linear'], ['zoom'], 0, 0.95, 4.5, 0.9, 7, 0],
       'raster-resampling': 'linear', 'raster-fade-duration': 300
     }
   });
 
   // Stylized vector colors appear only as the satellite gives way near city level
   // Half-strength tint over the satellite through city zooms, full stylized color by street level
-  const fadeIn = (base, z0 = 10.2, z1 = 13.2) => ['interpolate', ['linear'], ['zoom'], z0, 0, z1, base * 0.55, Math.max(z1 + 0.2, 14.8), base];
+  const fadeR = (base, z0 = 10.2, z1 = 13.2) => ['interpolate', ['linear'], ['zoom'], z0, 0, z1, base * 0.55, Math.max(z1 + 0.2, 14.8), base];
+  // Stylized: the classic game map colors take over from the painted globe by regional zoom
+  const fadeS = (base, z0 = 7.5, z1 = 10) => ['interpolate', ['linear'], ['zoom'], z0, 0, z1, base];
+  const lookPaint = (l, prop, sVal, rVal) => { l.paint[prop] = registerLookPaint(l.id, prop, sVal, rVal); };
+  const fadeIn = (base, z0, z1) => ({ __fade: true, base, z0, z1 });
+  const setFade = (l, prop, f) => lookPaint(l, prop, fadeS(f.base, f.z0 !== undefined && f.z0 > 10 ? f.z0 - 2 : 7.5, f.z0 !== undefined && f.z0 > 10 ? f.z1 - 2 : 10), fadeR(f.base, f.z0, f.z1));
   const isRoadLine = id => /^(road|bridge|tunnel)_/.test(id) && !id.includes('rail') && !id.includes('arrow');
   for (const l of style.layers) {
     if (!l.paint) continue;
     // S0 globe ocean -> S5 warm Protomaps beige (#dabe96) -> S7 warm diorama olive-chartreuse turf (#a6b449)
     if (l.id === 'background' && l.type === 'background') {
       // Only visible where imagery is still loading: deep ocean blue from space, natural olive near the ground
-      l.paint['background-color'] = ['interpolate', ['linear'], ['zoom'], 0, '#0b2c4f', 6, '#2f4a3a', 10, '#7f8a52', 12.5, '#b8b07a', 14.5, '#c5b974', 15.2, '#a6b449'];
+      lookPaint(l, 'background-color',
+        ['interpolate', ['linear'], ['zoom'], 0, '#2a6db2', 5, '#2a6db2', 6.5, '#8db85e', 11, '#a7bd68', 13, '#bdb877', 14.5, '#c5b974', 15.2, '#a6b449'],
+        ['interpolate', ['linear'], ['zoom'], 0, '#0b2c4f', 6, '#2f4a3a', 10, '#7f8a52', 12.5, '#b8b07a', 14.5, '#c5b974', 15.2, '#a6b449']);
     }
     if (l.id === 'water' && l.type === 'fill') {
       // Satellite ocean (with sea-floor relief) shows from space; crisp deep-blue water takes over regionally
-      l.paint['fill-color'] = ['interpolate', ['linear'], ['zoom'], 5, '#123f6b', 9, '#155a86', 12, '#0f7398', 13.5, '#0c8fa3', 15.2, '#026e91'];
-      // Semi-transparent so real shallows, reefs and sandbars glow turquoise through it
-      l.paint['fill-opacity'] = ['interpolate', ['linear'], ['zoom'], 4.5, 0, 7.5, 0.5, 11, 0.7, 13, 0.95];
+      lookPaint(l, 'fill-color',
+        ['interpolate', ['linear'], ['zoom'], 4, '#2d79bd', 9, '#2b86c2', 12, '#1592b0', 13.5, '#0c8fa3', 15.2, '#026e91'],
+        ['interpolate', ['linear'], ['zoom'], 5, '#123f6b', 9, '#155a86', 12, '#0f7398', 13.5, '#0c8fa3', 15.2, '#026e91']);
+      // Realistic: semi-transparent so real shallows, reefs and sandbars glow turquoise through it
+      lookPaint(l, 'fill-opacity',
+        ['interpolate', ['linear'], ['zoom'], 4, 0, 6.5, 1],
+        ['interpolate', ['linear'], ['zoom'], 4.5, 0, 7.5, 0.5, 11, 0.7, 13, 0.95]);
     }
     if (l.type === 'line' && l.id.startsWith('waterway')) {
       l.paint['line-color'] = ['interpolate', ['linear'], ['zoom'], 8, '#1f6f9a', 13, '#188ba0'];
-      l.paint['line-opacity'] = fadeIn(1, 7.5, 10);
+      lookPaint(l, 'line-opacity', ['interpolate', ['linear'], ['zoom'], 5, 0, 7, 1], fadeR(1, 7.5, 10));
     }
     if (l.type === 'line' && isRoadLine(l.id)) {
       // Highways appear softly from orbit, full strength by city level
       l.paint['line-opacity'] = ['interpolate', ['linear'], ['zoom'], 5, 0.22, 8, 0.5, 11, 0.82, 12.5, 1];
     }
     if (l.type === 'line' && l.id.startsWith('boundary')) {
-      l.paint['line-color'] = 'rgba(255, 255, 255, 0.42)';
+      // Stylized: printed-globe style deep red country borders
+      const country = l.id !== 'boundary_3';
+      lookPaint(l, 'line-color', country ? 'rgba(150, 40, 62, 0.85)' : 'rgba(150, 40, 62, 0.4)', 'rgba(255, 255, 255, 0.42)');
+      lookPaint(l, 'line-width', country ? ['interpolate', ['linear'], ['zoom'], 1, 0.8, 5, 1.4, 10, 2.2] : ['interpolate', ['linear'], ['zoom'], 4, 0.6, 10, 1.2], l.paint['line-width'] !== undefined ? l.paint['line-width'] : 1);
     }
     if (l.type === 'fill' && l.id === 'landcover_wetland') {
-      l.paint['fill-opacity'] = fadeIn(0.8, 12, 13.5);
+      setFade(l, 'fill-opacity', fadeIn(0.8, 12, 13.5));
     }
     if (l.type === 'fill' && l.id === 'park') {
       // Large reserves / national & state parks are NOT drawn (no highlight); the real land underneath shows through.
@@ -2003,40 +2248,40 @@ function applyMapStyle(style) {
       l.filter = ['!', ['any', ...['reserve', 'preserve', 'protect', 'national', 'state_park', 'wilderness', 'forest', 'aboriginal', 'indian', 'tribal'].map(k => ['in', k, cls])]];
       l.paint['fill-color'] = '#8aa33d';
       l.paint['fill-outline-color'] = 'rgba(0,0,0,0)';
-      l.paint['fill-opacity'] = fadeIn(0.9);
+      setFade(l, 'fill-opacity', fadeIn(0.9));
     }
     if (l.id === 'park_outline') {
       l.layout = Object.assign({}, l.layout, { visibility: 'none' }); // no dashed park borders
     }
     if (l.type === 'fill' && l.id === 'landcover_grass') {
       l.paint['fill-color'] = ['interpolate', ['linear'], ['zoom'], 12, '#b9c46c', 15.0, '#9faa41'];
-      l.paint['fill-opacity'] = fadeIn(0.94);
+      setFade(l, 'fill-opacity', fadeIn(0.94));
     }
     if (l.type === 'fill' && l.id === 'landcover_wood') {
       l.paint['fill-color'] = '#5f7d24';
-      l.paint['fill-opacity'] = fadeIn(0.94);
+      setFade(l, 'fill-opacity', fadeIn(0.94));
     }
     if (l.type === 'fill' && l.id === 'landcover_sand') {
       l.paint['fill-color'] = '#c3b492';
-      l.paint['fill-opacity'] = fadeIn(0.95);
+      setFade(l, 'fill-opacity', fadeIn(0.95));
     }
     if (l.type === 'fill' && l.id === 'landcover_ice') {
       l.paint['fill-color'] = '#e8f1f8';
-      l.paint['fill-opacity'] = fadeIn(0.95);
+      setFade(l, 'fill-opacity', fadeIn(0.95));
     }
     if (l.type === 'fill' && l.id === 'landuse_residential') {
       l.paint['fill-color'] = ['interpolate', ['linear'], ['zoom'], 12, 'rgba(218, 190, 150, 0.35)', 15.1, 'rgba(169, 179, 80, 0.45)'];
-      l.paint['fill-opacity'] = fadeIn(1, 10.5, 12);
+      setFade(l, 'fill-opacity', fadeIn(1, 10.5, 12));
     }
     if (l.type === 'fill' && ['landuse_school','landuse_hospital','landuse_cemetery'].includes(l.id)) {
       l.paint['fill-color'] = ['interpolate', ['linear'], ['zoom'], 12, '#cfd68f', 15.1, '#98a642'];
-      l.paint['fill-opacity'] = fadeIn(0.85);
+      setFade(l, 'fill-opacity', fadeIn(0.85));
     }
     if (l.type === 'fill' && l.id === 'landuse_pitch') {
-      l.paint['fill-color'] = '#89a83a'; l.paint['fill-opacity'] = fadeIn(0.90);
+      l.paint['fill-color'] = '#89a83a'; setFade(l, 'fill-opacity', fadeIn(0.90));
     }
     if (l.type === 'fill' && l.id === 'landuse_track') {
-      l.paint['fill-color'] = '#b89670'; l.paint['fill-opacity'] = fadeIn(0.85);
+      l.paint['fill-color'] = '#b89670'; setFade(l, 'fill-opacity', fadeIn(0.85));
     }
 
     // S5 Protomaps gold/cream roads -> S7 warm dark CapitalRift asphalt (#55402d) & alley dirt (#9a7146)
@@ -2089,8 +2334,14 @@ function applyMapStyle(style) {
     }
 
     if (l.type === 'symbol' && l.paint['text-color']) {
-      l.paint['text-color'] = '#fff8e7';
-      l.paint['text-halo-color'] = 'rgba(20, 18, 14, 0.82)';
+      // Stylized: dark "printed globe" ink on land, pale names on the oceans; game-style white near the ground
+      const isWaterName = l.id.startsWith('water_name') || l.id === 'waterway_line_label';
+      lookPaint(l, 'text-color',
+        isWaterName ? '#eaf5ff' : ['interpolate', ['linear'], ['zoom'], 0, '#2b2116', 7.5, '#2b2116', 9.5, '#fff8e7'],
+        '#fff8e7');
+      lookPaint(l, 'text-halo-color',
+        isWaterName ? 'rgba(18, 58, 112, 0.85)' : ['interpolate', ['linear'], ['zoom'], 0, 'rgba(255, 250, 236, 0.92)', 7.5, 'rgba(255, 250, 236, 0.92)', 9.5, 'rgba(20, 18, 14, 0.82)'],
+        'rgba(20, 18, 14, 0.82)');
       l.paint['text-halo-width'] = 1.6;
     }
   }
@@ -2525,7 +2776,7 @@ function lngLatToMeters(lng, lat) {
 }
 
 const CHUNK_DEG = 0.004;
-const MAX_CACHED_CHUNKS = 85;
+const MAX_CACHED_CHUNKS = 240;
 let buildingChunkCache = new Map();
 let lastChunkStreamTimer = null;
 
@@ -2590,84 +2841,368 @@ function getFootprintOBB(pts) {
   };
 }
 
-function addResidentialRoofToAcc(roofAccs, pts, h, seed, isBrickHouse, yardBatch) {
-  const { cx, cz, w, d, ang, cosA, sinA } = getFootprintOBB(pts);
-  const roofIdx = seed % 4;
-  const rAcc = roofAccs[roofIdx] || (roofAccs[roofIdx] = createGeoAcc());
-  const style = seed % 4;
-  const ridgeH = Math.min(4.8, Math.max(2.2, Math.min(w, d) * 0.41));
+/* ============================================================================
+   CITY BUILDER v2: characterful low-poly city in very few draw calls
+   - Every facade design lives in ONE texture atlas -> all walls of a chunk = 1 draw call
+   - Roofs, cornices, setbacks, crowns, canopies, penthouses = 1 vertex-colored draw call
+   - Rooftop AC units & water towers are instanced
+   - Windows are mapped at real floor scale; every building gets its own tint
+   ============================================================================ */
+const ATLAS_SIZE = 2048, ATLAS_CELL = 256, ATLAS_PAD = 8, ATLAS_INNER = 240, ATLAS_COLS = 8;
 
-  if (style === 0 || style === 3) {
-    const rw = w + 0.85, rd = d + 0.85;
-    const gShape = new THREE.Shape();
-    gShape.moveTo(-rd / 2, 0); gShape.lineTo(rd / 2, 0); gShape.lineTo(0, ridgeH); gShape.closePath();
-    const gGeo = new THREE.ExtrudeGeometry(gShape, { depth: rw, bevelEnabled: false });
-    gGeo.translate(0, 0, -rw / 2);
-    gGeo.rotateY(Math.PI / 2 - ang);
-    gGeo.translate(cx, h, cz);
-    appendMeshGeoToAcc(rAcc, gGeo);
+// w/h = the real-world meters one tile of the design covers (keeps windows at true floor size)
+const FACADE_DEFS = [
+  // --- masonry & stone ---
+  { id: 'brick_red',    fam: 'punched', w: 9,  h: 7.4, wall: '#a8452f', course: 'brick', cols: 3, rows: 2, win: [0.46, 0.56], frame: '#efe4d2', lintel: '#dccfb6', classic: true },
+  { id: 'brick_brown',  fam: 'punched', w: 9,  h: 7.4, wall: '#7b4934', course: 'brick', cols: 3, rows: 2, win: [0.44, 0.56], frame: '#eadcc4', lintel: '#cdb994', classic: true },
+  { id: 'brick_cream',  fam: 'punched', w: 9,  h: 7.4, wall: '#cfae80', course: 'brick', cols: 3, rows: 2, win: [0.46, 0.56], frame: '#5b4433', lintel: '#efe2c8', classic: true },
+  { id: 'terracotta',   fam: 'punched', w: 10, h: 7.6, wall: '#e7dcc6', course: 'stone', cols: 4, rows: 2, win: [0.5, 0.64], frame: '#6f5c49', lintel: '#c9a36f', piers: '#d6c7a6', classic: true },
+  { id: 'limestone',    fam: 'punched', w: 9,  h: 8,   wall: '#d3c9b5', course: 'stone', cols: 3, rows: 2, win: [0.42, 0.58], frame: '#7d7364', lintel: '#e8e0cf', classic: true },
+  { id: 'precast',      fam: 'punched', w: 9,  h: 7,   wall: '#c7b79c', course: 'panel', cols: 3, rows: 2, win: [0.5, 0.42], frame: '#8a7b66' },
+  { id: 'concrete_white', fam: 'ribbon', w: 12, h: 7.2, wall: '#e8e9e7', glass: ['#40607c', '#8fb2cc'], mull: '#d7dde2' },
+  { id: 'concrete_warm',  fam: 'ribbon', w: 12, h: 7.2, wall: '#d9c7a7', glass: ['#3f4f5e', '#86a0b5'], mull: '#c9b796' },
+  // --- glass curtain walls ---
+  { id: 'glass_blue',   fam: 'curtain', w: 9,  h: 10.5, glass: ['#86bce6', '#2c5d93'], mull: '#d4dee8', spandrel: '#36597e', cols: 4, rows: 3 },
+  { id: 'glass_teal',   fam: 'curtain', w: 9,  h: 10.5, glass: ['#a7cdd0', '#2c5a64'], mull: '#dfe8ea', spandrel: '#335a63', cols: 4, rows: 3 },
+  { id: 'glass_green',  fam: 'curtain', w: 9,  h: 10.5, glass: ['#b4ccb4', '#35584a'], mull: '#e3e9e1', spandrel: '#3d5a4e', cols: 4, rows: 3 },
+  { id: 'glass_dark',   fam: 'curtain', w: 8,  h: 10.5, glass: ['#66788c', '#18212c'], mull: '#3b342c', spandrel: '#232a33', cols: 4, rows: 3 },
+  { id: 'glass_silver', fam: 'curtain', w: 9,  h: 10.5, glass: ['#eef3f7', '#8ea6bb'], mull: '#fbfcfd', spandrel: '#b6c4d0', cols: 4, rows: 3 },
+  { id: 'glass_bronze', fam: 'curtain', w: 9,  h: 10.5, glass: ['#d7b98e', '#5b4330'], mull: '#e9d9bd', spandrel: '#6b5038', cols: 4, rows: 3 },
+  // --- low-rise color ---
+  { id: 'stucco_peach', fam: 'punched', w: 8, h: 7, wall: '#eab38e', course: 'stucco', cols: 2, rows: 2, win: [0.44, 0.5], frame: '#fbf6ee', lintel: '#f6e4d4' },
+  { id: 'stucco_mint',  fam: 'punched', w: 8, h: 7, wall: '#a9d5bd', course: 'stucco', cols: 2, rows: 2, win: [0.44, 0.5], frame: '#fbfbf6', lintel: '#e6f2ea' },
+  { id: 'stucco_sky',   fam: 'punched', w: 8, h: 7, wall: '#a9c7e3', course: 'stucco', cols: 2, rows: 2, win: [0.44, 0.5], frame: '#ffffff', lintel: '#e4eef8' },
+  { id: 'stucco_butter',fam: 'punched', w: 8, h: 7, wall: '#efd790', course: 'stucco', cols: 2, rows: 2, win: [0.44, 0.5], frame: '#7a5a3a', lintel: '#fbf0cf' },
+  { id: 'industrial',   fam: 'industrial', w: 12, h: 8, wall: '#9b5b40', frame: '#c9cfd4' },
+  // --- houses ---
+  { id: 'house_cream',  fam: 'punched', w: 7.5, h: 6, wall: '#e5d8bc', course: 'siding', cols: 2, rows: 2, win: [0.36, 0.5], frame: '#ffffff', shutters: '#5d6b4f' },
+  { id: 'house_slate',  fam: 'punched', w: 7.5, h: 6, wall: '#6f879c', course: 'siding', cols: 2, rows: 2, win: [0.36, 0.5], frame: '#f4f6f8', shutters: '#2d3a48' },
+  { id: 'house_sage',   fam: 'punched', w: 7.5, h: 6, wall: '#8fa886', course: 'siding', cols: 2, rows: 2, win: [0.36, 0.5], frame: '#fbfbf7', shutters: '#4b5f45' },
+  { id: 'house_terra',  fam: 'punched', w: 7.5, h: 6, wall: '#c9825d', course: 'siding', cols: 2, rows: 2, win: [0.36, 0.5], frame: '#fff4e2', shutters: '#6b3b28' },
+  { id: 'house_white',  fam: 'punched', w: 7.5, h: 6, wall: '#eef0f2', course: 'siding', cols: 2, rows: 2, win: [0.36, 0.5], frame: '#ffffff', shutters: '#2f4f6f' },
+  { id: 'house_butter', fam: 'punched', w: 7.5, h: 6, wall: '#eed98f', course: 'siding', cols: 2, rows: 2, win: [0.36, 0.5], frame: '#ffffff', shutters: '#6b7f4a' },
+  { id: 'house_brick',  fam: 'punched', w: 7.5, h: 6, wall: '#a5523a', course: 'brick', cols: 2, rows: 2, win: [0.38, 0.5], frame: '#f1e7d6', lintel: '#d8c9ad' },
+  // --- ground-floor storefronts (one shop bay) ---
+  { id: 'store_red',    fam: 'store', w: 7, h: 4.6, awning: '#c8423b', sign: '#2a2a30', pier: '#8c7a68' },
+  { id: 'store_green',  fam: 'store', w: 7, h: 4.6, awning: '#2f8a57', sign: '#f2ead8', pier: '#6f5f50' },
+  { id: 'store_blue',   fam: 'store', w: 7, h: 4.6, awning: '#2e6fb0', sign: '#f5f1e6', pier: '#7f8a94' },
+  { id: 'store_yellow', fam: 'store', w: 7, h: 4.6, awning: '#e0a92e', sign: '#2b2b2b', pier: '#8a7560' },
+  { id: 'store_teal',   fam: 'store', w: 7, h: 4.6, awning: '#1f9a95', sign: '#1d2a33', pier: '#6c7a80' },
+  { id: 'store_plum',   fam: 'store', w: 7, h: 4.6, awning: '#8a4a8c', sign: '#f4ece2', pier: '#7a6a5c' },
+  // --- utility cells (tinted per building via vertex color) ---
+  { id: 'plain',   fam: 'plain',   w: 4, h: 4 },
+  { id: 'shingle', fam: 'shingle', w: 4, h: 1.2 },
+  { id: 'rooftex', fam: 'rooftex', w: 12, h: 12 },
+  { id: 'lobby_glass',  fam: 'store', w: 8, h: 6,   awning: null, sign: '#1e2630', pier: '#3c444e', lobby: true }
+];
+const FACADE = {};
+FACADE_DEFS.forEach((f, i) => { f.cellIdx = i; FACADE[f.id] = f; });
+const FACADE_SETS = {
+  house:      ['house_cream', 'house_slate', 'house_sage', 'house_terra', 'house_white', 'house_butter', 'house_brick'],
+  lowrise:    ['brick_red', 'brick_brown', 'brick_cream', 'stucco_peach', 'stucco_mint', 'stucco_sky', 'stucco_butter', 'precast', 'brick_red'],
+  industrial: ['industrial', 'industrial', 'concrete_warm', 'precast'],
+  mid:        ['brick_red', 'brick_brown', 'brick_cream', 'terracotta', 'limestone', 'precast', 'concrete_white', 'concrete_warm', 'glass_blue', 'glass_teal'],
+  high:       ['glass_blue', 'glass_blue', 'glass_teal', 'glass_dark', 'glass_silver', 'glass_green', 'glass_bronze', 'limestone', 'terracotta', 'concrete_white', 'brick_brown', 'precast'],
+  super:      ['glass_blue', 'glass_dark', 'glass_dark', 'glass_silver', 'glass_teal', 'glass_bronze', 'limestone'],
+  store:      ['store_red', 'store_green', 'store_blue', 'store_yellow', 'store_teal', 'store_plum']
+};
 
-    if (style === 3 && w > 9.5 && d > 8.5) {
-      const cw = d * 0.52, cd = w * 0.42;
-      const cShape = new THREE.Shape();
-      cShape.moveTo(-cd / 2, 0); cShape.lineTo(cd / 2, 0); cShape.lineTo(0, ridgeH * 0.86); cShape.closePath();
-      const cGeo = new THREE.ExtrudeGeometry(cShape, { depth: cw, bevelEnabled: false });
-      cGeo.translate(0, 0, -cw / 2);
-      cGeo.rotateY(-ang);
-      cGeo.translate(cx, h, cz);
-      appendMeshGeoToAcc(rAcc, cGeo);
+function crRng(seed) { // mulberry32
+  let a = (seed >>> 0) || 1;
+  return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+}
+function shadeHex(hex, k) {
+  const n = parseInt(hex.slice(1), 16);
+  const c = v => Math.max(0, Math.min(255, Math.round(v * k)));
+  return `rgb(${c(n >> 16 & 255)},${c(n >> 8 & 255)},${c(n & 255)})`;
+}
+
+// Draw one 240x240 facade tile (top of canvas = top of the tile on the building)
+function drawFacadeTile(x, f, rnd) {
+  const S = ATLAS_INNER;
+  if (f.fam === 'punched' || f.fam === 'industrial') {
+    x.fillStyle = f.wall; x.fillRect(0, 0, S, S);
+    // wall texture
+    if (f.course === 'brick' || f.fam === 'industrial') {
+      for (let y = 0; y < S; y += 6) {
+        x.fillStyle = 'rgba(0,0,0,0.10)'; x.fillRect(0, y, S, 1);
+        const off = (y / 6) % 2 ? 6 : 0;
+        for (let bx = off; bx < S; bx += 12) { x.fillStyle = rnd() < 0.5 ? 'rgba(255,230,200,0.07)' : 'rgba(0,0,0,0.06)'; x.fillRect(bx, y + 1, 11, 5); }
+      }
+    } else if (f.course === 'stone') {
+      for (let y = 0; y < S; y += 15) { x.fillStyle = 'rgba(0,0,0,0.08)'; x.fillRect(0, y, S, 1.2); }
+      for (let y = 0; y < S; y += 15) for (let bx = (y / 15) % 2 ? 0 : 20; bx < S; bx += 40) { x.fillStyle = 'rgba(0,0,0,0.05)'; x.fillRect(bx, y, 1, 15); }
+    } else if (f.course === 'siding') {
+      for (let y = 0; y < S; y += 8) { x.fillStyle = 'rgba(0,0,0,0.12)'; x.fillRect(0, y + 6, S, 2); x.fillStyle = 'rgba(255,255,255,0.10)'; x.fillRect(0, y, S, 1); }
+    } else if (f.course === 'panel') {
+      for (let y = 0; y < S; y += S / 4) { x.fillStyle = 'rgba(0,0,0,0.12)'; x.fillRect(0, y, S, 2); }
+      for (let bx = 0; bx < S; bx += S / 3) { x.fillStyle = 'rgba(0,0,0,0.10)'; x.fillRect(bx, 0, 2, S); }
+    } else if (f.course === 'stucco') {
+      for (let i = 0; i < 900; i++) { x.fillStyle = rnd() < 0.5 ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.05)'; x.fillRect(rnd() * S, rnd() * S, 2, 2); }
     }
-
-    if (yardBatch && (seed % 7 === 0 || seed % 11 === 0) && w > 6.5) {
-      const slopeAng = Math.atan2(ridgeH, rd / 2);
-      const nx = -sinA, nz = cosA;
-      yardBatch.solar.push({
-        x: cx + nx * (rd * 0.24),
-        y: h + ridgeH * 0.56 + 0.14,
-        z: cz + nz * (rd * 0.24),
-        yaw: -ang, tilt: slopeAng,
-        sw: Math.min(4.8, rw * 0.48),
-        sd: Math.min(3.2, Math.hypot(rd / 2, ridgeH) * 0.58)
-      });
+    const cols = f.fam === 'industrial' ? 2 : f.cols, rows = f.fam === 'industrial' ? 1 : f.rows;
+    const cw = S / cols, rh = S / rows;
+    if (f.piers) for (let c = 0; c <= cols; c++) { x.fillStyle = f.piers; x.fillRect(c * cw - 6, 0, 12, S); }
+    for (let r = 0; r < rows; r++) {
+      if (f.classic) { x.fillStyle = 'rgba(0,0,0,0.10)'; x.fillRect(0, r * rh + rh - 4, S, 3); }
+      for (let c = 0; c < cols; c++) {
+        const ww = f.fam === 'industrial' ? cw * 0.74 : cw * f.win[0], wh = f.fam === 'industrial' ? rh * 0.62 : rh * f.win[1];
+        const wx = c * cw + (cw - ww) / 2, wy = r * rh + (rh - wh) * 0.42;
+        if (f.lintel) { x.fillStyle = f.lintel; x.fillRect(wx - 4, wy - 7, ww + 8, 6); x.fillRect(wx - 3, wy + wh + 1, ww + 6, 4); }
+        if (f.shutters) { x.fillStyle = f.shutters; x.fillRect(wx - ww * 0.34, wy, ww * 0.3, wh); x.fillRect(wx + ww * 1.04, wy, ww * 0.3, wh); }
+        x.fillStyle = f.frame; x.fillRect(wx - 3, wy - 3, ww + 6, wh + 6);
+        // glass: sky reflection gradient, some warm lit rooms, some drawn blinds
+        const g = x.createLinearGradient(wx, wy, wx + ww * 0.6, wy + wh);
+        const lit = rnd() < 0.14;
+        g.addColorStop(0, lit ? '#fff1b8' : '#a9c8e6'); g.addColorStop(1, lit ? '#f2c86a' : '#2f4660');
+        x.fillStyle = g; x.fillRect(wx, wy, ww, wh);
+        if (!lit && rnd() < 0.3) { x.fillStyle = 'rgba(236,228,210,0.85)'; x.fillRect(wx, wy, ww, wh * (0.25 + rnd() * 0.4)); }
+        x.fillStyle = f.frame;
+        if (f.fam === 'industrial') {
+          for (let k = 1; k < 4; k++) { x.fillRect(wx + ww * k / 4 - 1, wy, 2, wh); x.fillRect(wx, wy + wh * k / 4 - 1, ww, 2); }
+        } else {
+          x.fillRect(wx + ww / 2 - 1.5, wy, 3, wh); x.fillRect(wx, wy + wh * 0.45, ww, 3);
+        }
+      }
     }
-  } else if (style === 1) {
-    const cGeo = new THREE.ConeGeometry(1, ridgeH, 4);
-    cGeo.rotateY(Math.PI / 4);
-    cGeo.scale((w + 0.9) / Math.SQRT2, 1, (d + 0.9) / Math.SQRT2);
-    cGeo.rotateY(-ang);
-    cGeo.translate(cx, h + ridgeH * 0.5, cz);
-    appendMeshGeoToAcc(rAcc, cGeo);
-  } else {
-    const cap = new THREE.BoxGeometry(w * 0.96, 0.55, d * 0.96);
-    cap.rotateY(-ang);
-    cap.translate(cx, h + 0.26, cz);
-    appendMeshGeoToAcc(rAcc, cap);
+    if (f.classic) { x.fillStyle = 'rgba(255,255,255,0.10)'; x.fillRect(0, 0, S, 3); }
+  } else if (f.fam === 'curtain') {
+    const rh = S / f.rows, cw = S / f.cols;
+    for (let r = 0; r < f.rows; r++) {
+      x.fillStyle = f.spandrel; x.fillRect(0, r * rh, S, rh);
+      for (let c = 0; c < f.cols; c++) {
+        const g = x.createLinearGradient(c * cw, r * rh, c * cw + cw * 0.4, r * rh + rh);
+        const k = 0.9 + rnd() * 0.2;
+        g.addColorStop(0, shadeHex(f.glass[0], k)); g.addColorStop(1, shadeHex(f.glass[1], k));
+        x.fillStyle = g; x.fillRect(c * cw + 2, r * rh + rh * 0.16, cw - 4, rh * 0.84 - 2);
+        if (rnd() < 0.08) { x.fillStyle = 'rgba(255,236,170,0.55)'; x.fillRect(c * cw + 3, r * rh + rh * 0.2, cw - 6, rh * 0.7); }
+      }
+    }
+    x.fillStyle = f.mull;
+    for (let c = 0; c <= f.cols; c++) x.fillRect(c * cw - 2, 0, 4, S);
+    for (let r = 0; r <= f.rows; r++) x.fillRect(0, r * rh - 2, S, 4);
+    // diagonal sky reflection streak
+    x.save(); x.globalAlpha = 0.16; x.fillStyle = '#ffffff';
+    x.beginPath(); x.moveTo(S * 0.15, 0); x.lineTo(S * 0.42, 0); x.lineTo(S * 0.1, S); x.lineTo(-S * 0.17, S); x.closePath(); x.fill();
+    x.restore();
+  } else if (f.fam === 'ribbon') {
+    x.fillStyle = f.wall; x.fillRect(0, 0, S, S);
+    const rows = 2, rh = S / rows;
+    for (let r = 0; r < rows; r++) {
+      const y0 = r * rh + rh * 0.3, bh = rh * 0.48;
+      const g = x.createLinearGradient(0, y0, 0, y0 + bh);
+      g.addColorStop(0, f.glass[1]); g.addColorStop(1, f.glass[0]);
+      x.fillStyle = g; x.fillRect(0, y0, S, bh);
+      x.fillStyle = f.mull; for (let c = 0; c <= 6; c++) x.fillRect(c * S / 6 - 1.5, y0, 3, bh);
+      x.fillStyle = 'rgba(0,0,0,0.12)'; x.fillRect(0, y0 + bh, S, 3);
+    }
+  } else if (f.fam === 'plain') {
+    x.fillStyle = '#f2f2f2'; x.fillRect(0, 0, S, S);
+    for (let i = 0; i < 500; i++) { x.fillStyle = rnd() < 0.5 ? 'rgba(255,255,255,0.25)' : 'rgba(0,0,0,0.04)'; x.fillRect(rnd() * S, rnd() * S, 3, 3); }
+  } else if (f.fam === 'shingle') {
+    x.fillStyle = '#e6e6e6'; x.fillRect(0, 0, S, S);
+    const rows = 4, rh = S / rows;
+    for (let r = 0; r < rows; r++) {
+      x.fillStyle = 'rgba(0,0,0,0.22)'; x.fillRect(0, r * rh + rh - 6, S, 6);
+      const off = r % 2 ? 20 : 0;
+      for (let bx = off; bx < S + 40; bx += 40) { x.fillStyle = rnd() < 0.5 ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.07)'; x.fillRect(bx, r * rh, 38, rh - 6); x.fillStyle = 'rgba(0,0,0,0.16)'; x.fillRect(bx - 2, r * rh, 2, rh - 6); }
+    }
+  } else if (f.fam === 'rooftex') {
+    x.fillStyle = '#ececec'; x.fillRect(0, 0, S, S);
+    for (let i = 0; i < 1400; i++) { x.fillStyle = rnd() < 0.5 ? 'rgba(255,255,255,0.18)' : 'rgba(0,0,0,0.06)'; x.fillRect(rnd() * S, rnd() * S, 2, 2); }
+    x.fillStyle = 'rgba(0,0,0,0.08)'; for (let k = 0; k < S; k += S / 4) { x.fillRect(k, 0, 2, S); }
+  } else if (f.fam === 'store') {
+    // sign band, awning, big display windows, door, kick plate
+    x.fillStyle = f.pier; x.fillRect(0, 0, S, S);
+    if (f.lobby) {
+      const g = x.createLinearGradient(0, 30, 0, S);
+      g.addColorStop(0, '#8fb0cc'); g.addColorStop(1, '#22303e');
+      x.fillStyle = g; x.fillRect(10, 26, S - 20, S - 30);
+      x.fillStyle = 'rgba(255,232,170,0.45)'; x.fillRect(16, S * 0.45, S - 32, S * 0.5);
+      x.fillStyle = f.pier; for (let c = 0; c <= 4; c++) x.fillRect(10 + c * (S - 20) / 4 - 2, 26, 4, S - 30);
+      x.fillStyle = f.sign; x.fillRect(0, 0, S, 24);
+    } else {
+      x.fillStyle = f.sign; x.fillRect(10, 8, S - 20, 34);
+      x.fillStyle = f.sign === '#2a2a30' || f.sign === '#2b2b2b' || f.sign === '#1d2a33' ? '#f4e9c8' : '#3a3030';
+      for (let i = 0; i < 5; i++) x.fillRect(30 + i * 36, 20, 24, 10);
+      // striped scalloped awning
+      for (let i = 0; i < 12; i++) { x.fillStyle = i % 2 ? '#f6f1e6' : f.awning; x.fillRect(4 + i * (S - 8) / 12, 46, (S - 8) / 12 + 1, 30); }
+      x.fillStyle = f.awning; for (let i = 0; i < 12; i++) { x.beginPath(); x.arc(4 + (i + 0.5) * (S - 8) / 12, 76, (S - 8) / 24, 0, Math.PI); x.fill(); }
+      const g = x.createLinearGradient(0, 88, 0, S - 18);
+      g.addColorStop(0, '#3b4c5c'); g.addColorStop(1, '#9db7cc');
+      x.fillStyle = g; x.fillRect(12, 90, S * 0.62, S - 110);
+      x.fillStyle = 'rgba(255,226,150,0.5)'; x.fillRect(20, 120, S * 0.5, S - 150);   // warm shop interior
+      x.fillStyle = '#4a3a2c'; x.fillRect(S * 0.7, 92, S * 0.24, S - 104);             // door
+      x.fillStyle = 'rgba(170,200,225,0.75)'; x.fillRect(S * 0.73, 102, S * 0.18, S * 0.36);
+      x.fillStyle = shadeHex(f.pier, 0.7); x.fillRect(0, S - 16, S, 16);              // kick plate
+    }
   }
+}
 
-  if ((seed % 3 === 0 || isBrickHouse) && style !== 2) {
-    const chAcc = roofAccs[1] || (roofAccs[1] = createGeoAcc());
-    const ch = new THREE.BoxGeometry(0.95, ridgeH + 1.2, 0.95);
-    ch.translate(cx + cosA * (w * 0.22), h + (ridgeH + 1.2) * 0.5, cz + sinA * (w * 0.22));
-    appendMeshGeoToAcc(chAcc, ch);
-  }
+function buildFacadeAtlas() {
+  const c = document.createElement('canvas');
+  c.width = ATLAS_SIZE; c.height = ATLAS_SIZE;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#8a8a8a'; ctx.fillRect(0, 0, ATLAS_SIZE, ATLAS_SIZE);
+  const tile = document.createElement('canvas');
+  tile.width = tile.height = ATLAS_INNER;
+  const tx = tile.getContext('2d');
+  FACADE_DEFS.forEach(f => {
+    tx.clearRect(0, 0, ATLAS_INNER, ATLAS_INNER);
+    drawFacadeTile(tx, f, crRng(f.cellIdx * 7919 + 17));
+    const col = f.cellIdx % ATLAS_COLS, row = Math.floor(f.cellIdx / ATLAS_COLS);
+    const ox = col * ATLAS_CELL + ATLAS_PAD, oy = row * ATLAS_CELL + ATLAS_PAD;
+    ctx.save();
+    ctx.beginPath(); ctx.rect(col * ATLAS_CELL, row * ATLAS_CELL, ATLAS_CELL, ATLAS_CELL); ctx.clip();
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) ctx.drawImage(tile, ox + dx * ATLAS_INNER, oy + dy * ATLAS_INNER);
+    ctx.restore();
+    // texture v runs bottom-up (flipY), so a cell's v origin is its bottom edge
+    f.cellU = (col * ATLAS_CELL) / ATLAS_SIZE;
+    f.cellV = 1 - ((row + 1) * ATLAS_CELL) / ATLAS_SIZE;
+  });
+  return c;
+}
 
-  if (yardBatch && w > 6 && d > 5) {
-    const nx = -sinA, nz = cosA;
-    if (seed % 2 === 0) {
-      yardBatch.driveways.push({
-        x: cx - nx * (d * 0.5 + 3.4) + cosA * (w * 0.28),
-        z: cz - nz * (d * 0.5 + 3.4) + sinA * (w * 0.28),
-        yaw: -ang, w: 3.4, d: 6.4
-      });
-    }
-    if (seed % 3 === 0) {
-      yardBatch.fences.push({
-        x: cx + nx * (d * 0.5 + 3.8),
-        z: cz + nz * (d * 0.5 + 3.8),
-        yaw: -ang, w: w + 2.2
-      });
+let CITY_MATS = null;
+function getCityMaterials() {
+  if (CITY_MATS) return CITY_MATS;
+  const tex = new THREE.CanvasTexture(buildFacadeAtlas());
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = Math.min(4, threeRenderer && threeRenderer.capabilities ? threeRenderer.capabilities.getMaxAnisotropy() : 1);
+  const wall = new THREE.MeshLambertMaterial({ map: tex, vertexColors: true });
+  const k = (ATLAS_INNER / ATLAS_SIZE).toFixed(6), pad = (ATLAS_PAD / ATLAS_SIZE).toFixed(6);
+  wall.onBeforeCompile = sh => {
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute vec2 cell;\nvarying vec2 vCell;')
+      .replace('#include <uv_vertex>', '#include <uv_vertex>\nvCell = cell;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec2 vCell;')
+      .replace('#include <map_fragment>', `
+#ifdef USE_MAP
+  // Repeat each facade design inside its own atlas cell (tile coords in vUv)
+  vec2 cityUv = vCell + vec2(${pad}) + fract(vUv) * ${k};
+  #if __VERSION__ >= 300
+    vec4 sampledDiffuseColor = textureGrad(map, cityUv, dFdx(vUv) * ${k}, dFdy(vUv) * ${k});
+  #else
+    vec4 sampledDiffuseColor = texture2D(map, cityUv);
+  #endif
+  diffuseColor *= sampledDiffuseColor;
+#endif`);
+  };
+  wall.customProgramCacheKey = () => 'cr-city-atlas-wall';
+  const roof = new THREE.MeshLambertMaterial({ vertexColors: true });
+  const hvac = new THREE.MeshLambertMaterial({ color: 0xffffff });
+  const tank = new THREE.MeshLambertMaterial({ color: 0x8a5a3a, flatShading: true });
+  const legs = new THREE.MeshLambertMaterial({ color: 0x3d3a36 });
+  CITY_MATS = { wall, roof, hvac, tank, legs, atlasTex: tex };
+  return CITY_MATS;
+}
+
+/* ---------- geometry accumulators for the atlas city mesh ---------- */
+function createCityAcc() { return { pos: [], nrm: [], uv: [], cell: [], col: [], vCount: 0 }; }
+function cityVert(acc, x, y, z, nx, ny, nz, u, v, f, c) {
+  acc.pos.push(x, y, z); acc.nrm.push(nx, ny, nz); acc.uv.push(u, v);
+  acc.cell.push(f.cellU, f.cellV); acc.col.push(c[0], c[1], c[2]); acc.vCount++;
+}
+// Vertical quad a->b from y0 to y1 facing (nx, nz); cBot lets the base of a wall fall into soft shade
+function cityQuad(acc, ax, az, bx, bz, y0, y1, nx, nz, u0, u1, v0, v1, f, c, cBot) {
+  const cb = cBot || c;
+  const dx = bx - ax, dz = bz - az;
+  const P = [[ax, y0, az, u0, v0, cb], [bx, y0, bz, u1, v0, cb], [bx, y1, bz, u1, v1, c], [ax, y1, az, u0, v1, c]];
+  const order = ((-dz) * nx + dx * nz) > 0 ? [0, 1, 2, 0, 2, 3] : [0, 2, 1, 0, 3, 2];
+  for (const i of order) { const p = P[i]; cityVert(acc, p[0], p[1], p[2], nx, 0, nz, p[3], p[4], f, p[5]); }
+}
+function ringSignedArea(pts) {
+  let a = 0;
+  for (let i = 0; i < pts.length; i++) { const p = pts[i], q = pts[(i + 1) % pts.length]; a += p.x * q.z - q.x * p.z; }
+  return a / 2;
+}
+// Walls around a footprint. Facade UVs are in real meters so floors & windows keep their true size.
+function cityWalls(acc, pts, y0, y1, f, c, o = {}) {
+  const sgn = (ringSignedArea(pts) > 0 ? 1 : -1) * (o.inward ? -1 : 1);
+  const vBase = o.vBase !== undefined ? o.vBase : y0;
+  let run = o.uOff || 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    const dx = b.x - a.x, dz = b.z - a.z, len = Math.hypot(dx, dz);
+    if (len < 0.05) continue;
+    const nx = sgn * dz / len, nz = -sgn * dx / len;
+    // restart window bays at each corner so they don't get sliced by building edges
+    const u0 = Math.round(run / f.w * 2) / 2, u1 = u0 + len / f.w;
+    cityQuad(acc, a.x, a.z, b.x, b.z, y0, y1, nx, nz, u0, u1, (y0 - vBase) / f.h, (y1 - vBase) / f.h, f, c, o.cBot);
+    run += len;
+  }
+}
+// Flat roof cap (triangulated footprint, normal up)
+function cityCap(acc, pts, y, f, c, uvScale = 12) {
+  const contour = pts.map(p => new THREE.Vector2(p.x, p.z));
+  let tris;
+  try { tris = THREE.ShapeUtils.triangulateShape(contour, []); } catch (e) { return; }
+  for (const t of tris) {
+    let [i0, i1, i2] = t;
+    const p0 = pts[i0], p1 = pts[i1], p2 = pts[i2];
+    const cy = (p1.z - p0.z) * (p2.x - p0.x) - (p1.x - p0.x) * (p2.z - p0.z);
+    if (cy < 0) { const tmp = i1; i1 = i2; i2 = tmp; }
+    for (const i of [i0, i1, i2]) { const p = pts[i]; cityVert(acc, p.x, y, p.z, 0, 1, 0, p.x / uvScale, p.z / uvScale, f, c); }
+  }
+}
+// Any three.js geometry (already placed in world space). Bottom faces are dropped.
+function cityGeo(acc, g, f, c, uvMode) {
+  const ni = g.index ? g.toNonIndexed() : g;
+  const pos = ni.attributes.position.array, nrm = ni.attributes.normal.array;
+  const uv = ni.attributes.uv ? ni.attributes.uv.array : null;
+  for (let k = 0; k < ni.attributes.position.count; k += 3) {
+    if (nrm[k * 3 + 1] < -0.5 && nrm[(k + 1) * 3 + 1] < -0.5) continue;
+    for (let v = 0; v < 3; v++) {
+      const i = k + v, x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2];
+      const u = uvMode === 'world' ? (x + z) / 4 : (uv ? uv[i * 2] : 0);
+      const vv = uvMode === 'world' ? y / 1.2 : (uv ? uv[i * 2 + 1] : 0);
+      cityVert(acc, x, y, z, nrm[i * 3], nrm[i * 3 + 1], nrm[i * 3 + 2], u, vv, f, c);
     }
   }
+  if (ni !== g) ni.dispose();
+  g.dispose();
+}
+function cityGeoFromAcc(acc) {
+  if (!acc.vCount) return null;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(acc.pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(acc.nrm, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(acc.uv, 2));
+  g.setAttribute('cell', new THREE.Float32BufferAttribute(acc.cell, 2));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(acc.col, 3));
+  g.computeBoundingSphere();
+  return g;
+}
+const hexRgb = h => { const n = parseInt(h.slice(1), 16); return [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255]; };
+const mulRgb = (c, k) => [c[0] * k, c[1] * k, c[2] * k];
+
+const ROOF_FLAT_COLORS = [['#505257', 4], ['#868a90', 4], ['#cfd0cc', 1.5], ['#9c907a', 2], ['#6d7066', 1.5], ['#6f9a4c', 0.8]];
+const ROOF_HOUSE_COLORS = [['#4b4e57', 3], ['#6b4835', 2], ['#7c7a76', 2], ['#5a3f35', 1.5], ['#4e6178', 1], ['#4f684a', 0.7], ['#a8563a', 0.7], ['#83392f', 0.6]];
+const CROWN_COLORS = ['#5fa08a', '#5fa08a', '#4a4e58', '#c9a54a', '#a3533b', '#8fa7b8'];
+function pickWeighted(list, r) {
+  const tot = list.reduce((a, x) => a + x[1], 0); let t = r * tot;
+  for (const [v, w] of list) { if ((t -= w) <= 0) return v; }
+  return list[0][0];
+}
+let CITY_SHARED_GEO = null;
+function getCitySharedGeo() {
+  if (CITY_SHARED_GEO) return CITY_SHARED_GEO;
+  const hvac = new THREE.BoxGeometry(1, 1, 1); hvac.translate(0, 0.5, 0);
+  // water tank: cylinder + cone hat in one geometry
+  const acc = createGeoAcc();
+  const cyl = new THREE.CylinderGeometry(1, 1, 1, 10, 1, false); cyl.translate(0, 0.5, 0);
+  const hat = new THREE.ConeGeometry(1.08, 0.55, 10); hat.translate(0, 1.27, 0);
+  appendMeshGeoToAcc(acc, cyl); appendMeshGeoToAcc(acc, hat);
+  const tank = buildGeoFromAcc(acc);
+  const lacc = createGeoAcc();
+  for (const [lx, lz] of [[0.62, 0.62], [-0.62, 0.62], [0.62, -0.62], [-0.62, -0.62]]) {
+    const l = new THREE.BoxGeometry(0.09, 1, 0.09); l.translate(lx, 0.5, lz); appendMeshGeoToAcc(lacc, l);
+  }
+  const legs = buildGeoFromAcc(lacc);
+  CITY_SHARED_GEO = { hvac, tank, legs };
+  return CITY_SHARED_GEO;
 }
 
 function disposeThreeGroupGeometries(grp) {
@@ -2676,28 +3211,76 @@ function disposeThreeGroupGeometries(grp) {
     grp.remove(obj);
     if (obj.isGroup) disposeThreeGroupGeometries(obj);
     if (obj.geometry && !obj.userData?.sharedGeo) obj.geometry.dispose();
+    if (obj.isInstancedMesh) obj.dispose();
   }
 }
 
-function buildBuildingChunk(key, cx, cy, entries) {
+function addHouseRoofToCity(acc, pts, h, seed, rnd, roofC, chimC, yardBatch, near) {
+  const { cx, cz, w, d, ang, cosA, sinA } = getFootprintOBB(pts);
+  const style = seed % 4;
+  const ridgeH = Math.min(4.8, Math.max(2.2, Math.min(w, d) * 0.41));
+  const SH = FACADE.shingle, PL = FACADE.plain;
+  if (style === 0 || style === 3) {
+    const rw = w + 0.85, rd = d + 0.85;
+    const gShape = new THREE.Shape();
+    gShape.moveTo(-rd / 2, 0); gShape.lineTo(rd / 2, 0); gShape.lineTo(0, ridgeH); gShape.closePath();
+    const gGeo = new THREE.ExtrudeGeometry(gShape, { depth: rw, bevelEnabled: false });
+    gGeo.translate(0, 0, -rw / 2); gGeo.rotateY(Math.PI / 2 - ang); gGeo.translate(cx, h, cz);
+    cityGeo(acc, gGeo, SH, roofC, 'world');
+    if (style === 3 && w > 9.5 && d > 8.5) {
+      const cw = d * 0.52, cd = w * 0.42;
+      const cShape = new THREE.Shape();
+      cShape.moveTo(-cd / 2, 0); cShape.lineTo(cd / 2, 0); cShape.lineTo(0, ridgeH * 0.86); cShape.closePath();
+      const cGeo = new THREE.ExtrudeGeometry(cShape, { depth: cw, bevelEnabled: false });
+      cGeo.translate(0, 0, -cw / 2); cGeo.rotateY(-ang); cGeo.translate(cx, h, cz);
+      cityGeo(acc, cGeo, SH, roofC, 'world');
+    }
+    if (near && yardBatch && (seed % 7 === 0 || seed % 11 === 0) && w > 6.5) {
+      const slopeAng = Math.atan2(ridgeH, rd / 2), nx = -sinA, nz = cosA;
+      yardBatch.solar.push({ x: cx + nx * (rd * 0.24), y: h + ridgeH * 0.56 + 0.14, z: cz + nz * (rd * 0.24), yaw: -ang, tilt: slopeAng, sw: Math.min(4.8, rw * 0.48), sd: Math.min(3.2, Math.hypot(rd / 2, ridgeH) * 0.58) });
+    }
+  } else if (style === 1) {
+    const cGeo = new THREE.ConeGeometry(1, ridgeH, 4);
+    cGeo.rotateY(Math.PI / 4); cGeo.scale((w + 0.9) / Math.SQRT2, 1, (d + 0.9) / Math.SQRT2);
+    cGeo.rotateY(-ang); cGeo.translate(cx, h + ridgeH * 0.5, cz);
+    cityGeo(acc, cGeo, SH, roofC, 'world');
+  } else {
+    cityCap(acc, pts, h + 0.05, FACADE.rooftex, roofC);
+    cityWalls(acc, pts, h, h + 0.55, PL, mulRgb(roofC, 1.25));
+  }
+  if ((seed % 3 === 0 || rnd() < 0.2) && style !== 2) {
+    const ch = new THREE.BoxGeometry(0.95, ridgeH + 1.2, 0.95);
+    ch.translate(cx + cosA * (w * 0.22), h + (ridgeH + 1.2) * 0.5, cz + sinA * (w * 0.22));
+    cityGeo(acc, ch, PL, chimC);
+  }
+  if (near && yardBatch && w > 6 && d > 5) {
+    const nx = -sinA, nz = cosA;
+    if (seed % 2 === 0) yardBatch.driveways.push({ x: cx - nx * (d * 0.5 + 3.4) + cosA * (w * 0.28), z: cz - nz * (d * 0.5 + 3.4) + sinA * (w * 0.28), yaw: -ang, w: 3.4, d: 6.4 });
+    if (seed % 3 === 0) yardBatch.fences.push({ x: cx + nx * (d * 0.5 + 3.8), z: cz + nz * (d * 0.5 + 3.8), yaw: -ang, w: w + 2.2 });
+  }
+}
+
+function parseOsmColour(v) {
+  if (typeof v !== 'string') return null;
+  const m = v.trim().match(/^#?([0-9a-f]{6})$/i);
+  return m ? hexRgb('#' + m[1]) : null;
+}
+
+function buildBuildingChunk(key, cx, cy, entries, lod = 0) {
   const chunkGrp = new THREE.Group();
-  const mats = getFacadeMaterials();
-  const roofMats = getRoofMaterials();
-  const houseKeys = ['house_cream', 'house_slate', 'house_sage', 'house_terra', 'house_white', 'brick'];
-  const midKeys = ['brick', 'limestone', 'sandstone', 'concrete', 'slate'];
-  const wallAccs = {};
-  const capAccs = {};
-  const resRoofAccs = {};
+  const near = lod === 0;
+  const CM = getCityMaterials();
+  const acc = createCityAcc();
+  const hvacs = [], towers = [];
   const yardBatch = { solar: [], driveways: [], fences: [] };
   const chunkSeen = new Set();
+  const PL = FACADE.plain, RT = FACADE.rooftex;
 
   for (const { f, ring, cLng, cLat } of entries) {
     const fHash = cLng.toFixed(5) + ',' + cLat.toFixed(5) + ':' + Math.round(Number(f.properties?.render_height) || 0);
     if (chunkSeen.has(fHash)) continue;
     chunkSeen.add(fHash);
-
     if (WORLD_LANDMARKS.some(lm => haversineMeters([cLng, cLat], [lm.lng, lm.lat]) < lm.suppressR)) continue;
-
     const areaM2 = polygonAreaMeters2(ring);
     if (areaM2 < 6) continue;
 
@@ -2714,80 +3297,149 @@ function buildBuildingChunk(key, cx, cy, entries) {
     if (pts.length < 3) continue;
 
     const seed = Math.abs(Math.round(cLng * 100000) * 31 + Math.round(cLat * 100000) * 17);
+    const rnd = crRng(seed);
     const isHouse = !minH && (Number.isFinite(rawH) ? rawH <= 12.5 : true) && areaM2 < 680;
-    const h = Number.isFinite(rawH) && rawH > 0 ? Math.max(4.5, rawH) : (isHouse ? (4.8 + (seed % 4) * 1.35) : 14);
-    const extDepth = Math.max(2, h - minH);
-
-    const shape = new THREE.Shape();
-    pts.forEach((m, idx) => (idx === 0 ? shape.moveTo(m.x, -m.z) : shape.lineTo(m.x, -m.z)));
-    const extGeo = new THREE.ExtrudeGeometry(shape, { depth: extDepth, bevelEnabled: false });
-    extGeo.rotateX(-Math.PI / 2);
-    if (minH > 0) extGeo.translate(0, minH, 0);
+    const h = Number.isFinite(rawH) && rawH > 0 ? Math.max(4.5, rawH) : (isHouse ? (4.8 + (seed % 4) * 1.35) : 10 + (seed % 3) * 4);
+    const isIndustrial = !isHouse && areaM2 > 3500 && h < 18;
 
     const matchingBldg = findHeroOrDynamicBuilding(cLng, cLat);
     const isYours = matchingBldg && (matchingBldg.owner === S.player.name || matchingBldg.rooms.some(r => r.renter === S.player.name));
+    const gold = isYours && S.layers.yourProperty;
 
-    let matKey = 'brick';
-    if (isYours && S.layers.yourProperty) matKey = 'gold';
-    else if (isHouse) matKey = houseKeys[seed % houseKeys.length];
-    else if (h > 110) matKey = (seed % 2 === 0) ? 'glass' : 'glass_dark';
-    else if (h > 55) matKey = ['limestone', 'glass', 'slate', 'sandstone'][seed % 4];
-    else matKey = midKeys[seed % midKeys.length];
+    // ---- pick a facade design with character ----
+    let set = isHouse ? 'house' : isIndustrial ? 'industrial' : h > 150 ? 'super' : h > 55 ? 'high' : h > 16 ? 'mid' : 'lowrise';
+    const arr = FACADE_SETS[set];
+    let fac = FACADE[arr[Math.floor(rnd() * arr.length)]];
+    if (gold) fac = FACADE.glass_bronze;
+    const classic = !!fac.classic;
+    const isGlass = fac.fam === 'curtain';
 
-    const wAcc = wallAccs[matKey] || (wallAccs[matKey] = createGeoAcc());
-    const cAcc = capAccs[matKey] || (capAccs[matKey] = createGeoAcc());
-    const ni = extGeo.index ? extGeo.toNonIndexed() : extGeo;
-    for (const grp of ni.groups) {
-      if (grp.materialIndex === 0) appendGeoSliceToAcc(cAcc, ni, grp.start, grp.count, 0.35);
-      else appendGeoSliceToAcc(wAcc, ni, grp.start, grp.count);
+    // ---- each building gets its own tint (slightly punched up) ----
+    const k = 0.9 + rnd() * 0.2;
+    let tint = [k * (1 + (rnd() - 0.5) * 0.08), k, k * (1 + (rnd() - 0.5) * 0.08)];
+    const osmC = parseOsmColour(f.properties?.colour);
+    if (osmC && !isGlass) {
+      const lum = Math.max(0.2, osmC[0] * 0.3 + osmC[1] * 0.59 + osmC[2] * 0.11);
+      tint = tint.map((t, i) => t * 0.5 + Math.min(1.4, osmC[i] * 0.95 / lum) * 0.5);
     }
-    if (ni !== extGeo) ni.dispose();
-    extGeo.dispose();
+    if (gold) tint = [1.5, 1.22, 0.5];
+    const tintBot = mulRgb(tint, 0.78);
+
+    const obb = getFootprintOBB(pts);
+    const scalePts = s => pts.map(p => ({ x: obb.cx + (p.x - obb.cx) * s, z: obb.cz + (p.z - obb.cz) * s }));
 
     if (isHouse) {
-      addResidentialRoofToAcc(resRoofAccs, pts, h, seed, matKey === 'brick', yardBatch);
-    } else if (h > 14 && minH === 0) {
-      const obb = getFootprintOBB(pts);
-      const cornAcc = capAccs.concrete || (capAccs.concrete = createGeoAcc());
-      // Crisp rooftop parapet cornice + mechanical penthouse tier
-      const parapet = new THREE.BoxGeometry(obb.w * 0.96, 0.85, obb.d * 0.96);
-      parapet.rotateY(-obb.ang);
-      parapet.translate(obb.cx, h + 0.42, obb.cz);
-      appendMeshGeoToAcc(cornAcc, parapet);
+      cityWalls(acc, pts, minH, h, fac, tint, { cBot: tintBot, vBase: 0 });
+      const roofC = gold ? hexRgb('#e3b23c') : mulRgb(hexRgb(pickWeighted(ROOF_HOUSE_COLORS, rnd())), 0.92 + rnd() * 0.16);
+      addHouseRoofToCity(acc, pts, h, seed, rnd, roofC, hexRgb('#8e4b37'), yardBatch, near);
+      continue;
+    }
 
-      if (obb.w > 10 && obb.d > 10) {
-        const phH = h > 65 ? 4.2 : 2.2;
-        const pent = new THREE.BoxGeometry(Math.min(18, obb.w * 0.42), phH, Math.min(16, obb.d * 0.42));
-        pent.rotateY(-obb.ang);
-        pent.translate(obb.cx, h + 0.85 + phH * 0.5, obb.cz);
-        appendMeshGeoToAcc(cornAcc, pent);
+    // ---- massing tiers: art-deco setbacks for stone towers, occasional glass setback ----
+    let tiers = [{ s: 1, y0: minH, y1: h }];
+    const bigFoot = obb.w > 16 && obb.d > 16 && minH === 0;
+    if (bigFoot && classic && h > 45 && rnd() < 0.8) {
+      tiers = [{ s: 1, y0: 0, y1: h * 0.64 }, { s: 0.8, y0: h * 0.64, y1: h * 0.86 }, { s: 0.6, y0: h * 0.86, y1: h }];
+    } else if (bigFoot && isGlass && h > 110 && rnd() < 0.5) {
+      tiers = [{ s: 1, y0: 0, y1: h * 0.7 }, { s: 0.8, y0: h * 0.7, y1: h }];
+    }
+
+    // ---- ground floor: storefronts with awnings, or a tall glass lobby on towers ----
+    let base = 0;
+    if (near && minH === 0 && h >= 9 && !isIndustrial && set !== 'house') {
+      const sf = h > 55 ? FACADE.lobby_glass : FACADE[FACADE_SETS.store[Math.floor(rnd() * FACADE_SETS.store.length)]];
+      base = sf.h;
+      cityWalls(acc, pts, 0, base, sf, [1, 1, 1], { cBot: [0.82, 0.82, 0.82], uOff: rnd() * 7 });
+    }
+
+    const corniceC = gold ? hexRgb('#f1cf6a') : classic ? mulRgb(hexRgb('#e6ddca'), k) : isGlass ? hexRgb(fac.mull) : mulRgb(hexRgb('#bdb5a6'), k);
+    const roofC = gold ? hexRgb('#e3b23c') : mulRgb(hexRgb(pickWeighted(ROOF_FLAT_COLORS, rnd())), 0.94 + rnd() * 0.12);
+    tiers.forEach((t, ti) => {
+      const tp = t.s === 1 ? pts : scalePts(t.s);
+      const y0 = ti === 0 ? Math.max(t.y0, base) : t.y0;
+      cityWalls(acc, tp, y0, t.y1, fac, tint, { vBase: base, cBot: ti === 0 && base === 0 ? tintBot : null });
+      cityCap(acc, tp, t.y1 + 0.02, RT, roofC);
+      // parapet / cornice band
+      const ph = classic ? 1.3 : 0.9;
+      cityWalls(acc, tp, t.y1, t.y1 + ph, PL, corniceC);
+      if (near) cityWalls(acc, t.s === 1 ? scalePts(0.97) : scalePts(t.s * 0.97), t.y1, t.y1 + ph, PL, mulRgb(corniceC, 0.8), { inward: true });
+    });
+
+    // ---- roof character ----
+    const top = tiers[tiers.length - 1];
+    const tw = obb.w * top.s, td = obb.d * top.s;
+    if (classic && h > 60 && rnd() < 0.6) {
+      const ch = Math.min(22, Math.max(5, Math.min(tw, td) * 0.55));
+      const cone = new THREE.ConeGeometry(1, ch, 4);
+      cone.rotateY(Math.PI / 4); cone.scale(tw * 0.86 / Math.SQRT2, 1, td * 0.86 / Math.SQRT2);
+      cone.rotateY(-obb.ang); cone.translate(obb.cx, top.y1 + 1.3 + ch / 2, obb.cz);
+      cityGeo(acc, cone, PL, hexRgb(CROWN_COLORS[Math.floor(rnd() * CROWN_COLORS.length)]));
+    } else if (h > 150 && rnd() < 0.65) {
+      if (rnd() < 0.5) {
+        const ah = h * 0.13;
+        for (const off of (rnd() < 0.4 ? [-0.18, 0.18] : [0])) {
+          const ant = new THREE.BoxGeometry(0.8, ah, 0.8);
+          ant.translate(obb.cx + obb.cosA * tw * off, top.y1 + ah / 2, obb.cz + obb.sinA * tw * off);
+          cityGeo(acc, ant, PL, hexRgb('#d9dde2'));
+        }
+      } else {
+        const sh = h * 0.12;
+        const sp = new THREE.ConeGeometry(Math.min(tw, td) * 0.16, sh, 8);
+        sp.translate(obb.cx, top.y1 + sh / 2, obb.cz);
+        cityGeo(acc, sp, PL, hexRgb('#e8ecef'));
+      }
+    } else if (tw > 10 && td > 10 && h > 14) {
+      const phH = h > 65 ? 4.2 : 2.6;
+      const pent = new THREE.BoxGeometry(Math.min(18, tw * 0.4), phH, Math.min(16, td * 0.4));
+      pent.rotateY(-obb.ang); pent.translate(obb.cx, top.y1 + phH / 2, obb.cz);
+      cityGeo(acc, pent, PL, mulRgb(corniceC, 0.86));
+    }
+    // ---- rooftop clutter: AC units and the odd old-school water tower ----
+    if (near && tw > 7 && td > 7) {
+      const n = Math.min(7, Math.floor(tw * td / 260) + (rnd() < 0.5 ? 1 : 0));
+      for (let i = 0; i < n; i++) {
+        const lu = (rnd() - 0.5) * tw * 0.62, lv = (rnd() - 0.5) * td * 0.62;
+        hvacs.push({ x: obb.cx + lu * obb.cosA - lv * obb.sinA, y: top.y1, z: obb.cz + lu * obb.sinA + lv * obb.cosA,
+          sx: 1.4 + rnd() * 2.2, sy: 0.9 + rnd() * 1.2, sz: 1.2 + rnd() * 1.8, yaw: -obb.ang, shade: 0.72 + rnd() * 0.28 });
+      }
+      if ((fac.course === 'brick' || set === 'mid') && h > 16 && h < 90 && rnd() < 0.24) {
+        const r = 1.8 + rnd() * 0.9, lu = tw * 0.22, lv = -td * 0.2;
+        towers.push({ x: obb.cx + lu * obb.cosA - lv * obb.sinA, y: top.y1, z: obb.cz + lu * obb.sinA + lv * obb.cosA, r, th: 3.6 + rnd() * 1.4, lh: 3.2 });
       }
     }
   }
 
-  for (const [k, acc] of Object.entries(wallAccs)) {
-    const geo = buildGeoFromAcc(acc);
-    if (!geo) continue;
-    const m = new THREE.Mesh(geo, mats[k][1]);
+  const geo = cityGeoFromAcc(acc);
+  if (geo) {
+    const m = new THREE.Mesh(geo, CM.wall);
     m.castShadow = true; m.receiveShadow = true;
     chunkGrp.add(m);
   }
-  for (const [k, acc] of Object.entries(capAccs)) {
-    const geo = buildGeoFromAcc(acc);
-    if (!geo) continue;
-    const m = new THREE.Mesh(geo, mats[k][0]);
-    m.castShadow = true; m.receiveShadow = true;
-    chunkGrp.add(m);
-  }
-  for (const [rIdx, acc] of Object.entries(resRoofAccs)) {
-    const geo = buildGeoFromAcc(acc);
-    if (!geo) continue;
-    const m = new THREE.Mesh(geo, roofMats[Number(rIdx)] || roofMats[0]);
-    m.castShadow = true; m.receiveShadow = true;
-    chunkGrp.add(m);
-  }
-
+  const SG = getCitySharedGeo();
   const yDummy = new THREE.Object3D();
+  if (hvacs.length) {
+    const inst = new THREE.InstancedMesh(SG.hvac, CM.hvac, hvacs.length);
+    inst.userData.sharedGeo = true; inst.castShadow = true;
+    const col = new THREE.Color();
+    hvacs.forEach((u, i) => {
+      yDummy.position.set(u.x, u.y, u.z); yDummy.rotation.set(0, u.yaw, 0); yDummy.scale.set(u.sx, u.sy, u.sz);
+      yDummy.updateMatrix(); inst.setMatrixAt(i, yDummy.matrix);
+      inst.setColorAt(i, col.setRGB(0.78 * u.shade, 0.8 * u.shade, 0.82 * u.shade));
+    });
+    chunkGrp.add(inst);
+  }
+  if (towers.length) {
+    const tank = new THREE.InstancedMesh(SG.tank, CM.tank, towers.length);
+    const legs = new THREE.InstancedMesh(SG.legs, CM.legs, towers.length);
+    tank.userData.sharedGeo = legs.userData.sharedGeo = true;
+    tank.castShadow = legs.castShadow = true;
+    towers.forEach((t, i) => {
+      yDummy.rotation.set(0, 0, 0);
+      yDummy.position.set(t.x, t.y + t.lh, t.z); yDummy.scale.set(t.r, t.th, t.r); yDummy.updateMatrix(); tank.setMatrixAt(i, yDummy.matrix);
+      yDummy.position.set(t.x, t.y, t.z); yDummy.scale.set(t.r, t.lh, t.r); yDummy.updateMatrix(); legs.setMatrixAt(i, yDummy.matrix);
+    });
+    chunkGrp.add(tank); chunkGrp.add(legs);
+  }
   if (yardBatch.solar.length > 0) {
     const solInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.14, 1), getSolarMaterial(), yardBatch.solar.length);
     yardBatch.solar.forEach((s, i) => {
@@ -2800,7 +3452,7 @@ function buildBuildingChunk(key, cx, cy, entries) {
     chunkGrp.add(solInst);
   }
   if (yardBatch.driveways.length > 0) {
-    const drvMat = new THREE.MeshStandardMaterial({ color: 0xc2aa84, roughness: 0.92 });
+    const drvMat = window._drvMat || (window._drvMat = new THREE.MeshLambertMaterial({ color: 0xc2aa84 }));
     const drvInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.08, 1), drvMat, yardBatch.driveways.length);
     drvInst.receiveShadow = true;
     yardBatch.driveways.forEach((dv, i) => {
@@ -2813,7 +3465,7 @@ function buildBuildingChunk(key, cx, cy, entries) {
     chunkGrp.add(drvInst);
   }
   if (yardBatch.fences.length > 0) {
-    const fncMat = new THREE.MeshStandardMaterial({ color: 0x8b6745, roughness: 0.88 });
+    const fncMat = window._fncMat || (window._fncMat = new THREE.MeshLambertMaterial({ color: 0x8b6745 }));
     const fncInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1.45, 0.18), fncMat, yardBatch.fences.length);
     fncInst.castShadow = true;
     yardBatch.fences.forEach((fn, i) => {
@@ -2826,7 +3478,7 @@ function buildBuildingChunk(key, cx, cy, entries) {
     chunkGrp.add(fncInst);
   }
 
-  return { key, cx, cy, group: chunkGrp, featCount: entries.length, builtAt: performance.now() };
+  return { key, cx, cy, group: chunkGrp, featCount: entries.length, builtAt: performance.now(), lod };
 }
 
 function rebuildVisibleThreeBuildingsAndRoads() {
@@ -2864,11 +3516,18 @@ function rebuildVisibleThreeBuildingsAndRoads() {
   const qLayers = ['building-footprint', 'building'].filter(id => map.getLayer(id));
   if (qLayers.length > 0) {
     const rawFeats = map.queryRenderedFeatures({ layers: qLayers });
+    window._lastBldgFeats = rawFeats; // trees use these to stay out of buildings
     const b = map.getBounds();
-    const minCx = Math.floor(Math.max(b.getWest(), center.lng - 0.024) / CHUNK_DEG);
-    const maxCx = Math.floor(Math.min(b.getEast(), center.lng + 0.024) / CHUNK_DEG);
-    const minCy = Math.floor(Math.max(b.getSouth(), center.lat - 0.018) / CHUNK_DEG);
-    const maxCy = Math.floor(Math.min(b.getNorth(), center.lat + 0.018) / CHUNK_DEG);
+    // Render distance follows the Detail distance setting (Low ~2.3 km ... Ultra ~3.5 km in every direction)
+    const rs = 0.75 + 0.5 * Math.min(1.5, Math.max(0.5, Number(S.settings.detailDist) || 1));
+    const rLng = 0.028 * rs, rLat = 0.021 * rs;
+    const minCx = Math.floor(Math.max(b.getWest(), center.lng - rLng) / CHUNK_DEG);
+    const maxCx = Math.floor(Math.min(b.getEast(), center.lng + rLng) / CHUNK_DEG);
+    const minCy = Math.floor(Math.max(b.getSouth(), center.lat - rLat) / CHUNK_DEG);
+    const maxCy = Math.floor(Math.min(b.getNorth(), center.lat + rLat) / CHUNK_DEG);
+    const cosLat = Math.cos(center.lat * Math.PI / 180);
+    // Chunks beyond ~1.1 km are built light (no storefronts, roof clutter or yards) and upgraded when you get close
+    const lodFor = (cell, hyst = 0) => Math.hypot(((cell.cx + 0.5) * CHUNK_DEG - center.lng) * cosLat, (cell.cy + 0.5) * CHUNK_DEG - center.lat) > 0.0105 + hyst ? 1 : 0;
 
     const cellBuckets = new Map();
     for (const f of rawFeats) {
@@ -2898,14 +3557,15 @@ function rebuildVisibleThreeBuildingsAndRoads() {
     let builtThisPass = 0, pendingMore = false;
     for (const [ck, cell] of needed) {
       const existing = buildingChunkCache.get(ck);
-      if (!existing || existing.featCount < cell.entries.length * 0.72) {
+      const wantLod = lodFor(cell, existing && existing.lod === 0 ? 0.002 : 0);
+      if (!existing || existing.featCount < cell.entries.length * 0.72 || (existing.lod === 1 && wantLod === 0)) {
         if (builtThisPass >= 10) { pendingMore = true; break; }
         if (existing) {
           buildingMeshGroup.remove(existing.group);
           disposeThreeGroupGeometries(existing.group);
           buildingChunkCache.delete(ck);
         }
-        const chunk = buildBuildingChunk(ck, cell.cx, cell.cy, cell.entries);
+        const chunk = buildBuildingChunk(ck, cell.cx, cell.cy, cell.entries, wantLod);
         buildingMeshGroup.add(chunk.group);
         buildingChunkCache.set(ck, chunk);
         builtThisPass++;
@@ -2938,7 +3598,7 @@ function rebuildVisibleThreeBuildingsAndRoads() {
   const roadFeats = map.queryRenderedFeatures({ layers: ['road_minor', 'road_secondary_tertiary', 'road_trunk_primary', 'road_motorway'] });
   const paths = [];
   for (const rf of roadFeats) {
-    if (paths.length > 95) break;
+    if (paths.length > 200) break;
     const coords = rf.geometry?.type === 'LineString' ? rf.geometry.coordinates : (rf.geometry?.type === 'MultiLineString' ? rf.geometry.coordinates[0] : null);
     if (coords && coords.length >= 2) {
       const cumM = [0];
@@ -3180,118 +3840,206 @@ function rebuildStreetInfrastructureInView() {
   }
 }
 
-function rebuild3DTreesInView() {
-  if (!treeGroup || !map || map.getZoom() < 14.78) return;
-  while (treeGroup.children.length) treeGroup.remove(treeGroup.children[0]);
-  if (!S.layers.trees || S.settings.trees === false) return;
-
-  const spots = [];
-  // Trees inside real OSM woods & parks
-  const treeLayers = ['landcover_wood', 'park', 'landcover_grass'].filter(id => map.getLayer(id));
-  if (treeLayers.length) {
-    const feats = map.queryRenderedFeatures({ layers: treeLayers });
-    for (const f of feats) {
-      if (spots.length >= 220) break;
-      const g = f.geometry;
-      if (!g || (g.type !== 'Polygon' && g.type !== 'MultiPolygon')) continue;
-      const ring = g.type === 'Polygon' ? g.coordinates[0] : g.coordinates[0][0];
-      if (!ring || ring.length < 3) continue;
-      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-      for (const p of ring) {
-        if (p[0] < minX) minX = p[0]; if (p[0] > maxX) maxX = p[0];
-        if (p[1] < minY) minY = p[1]; if (p[1] > maxY) maxY = p[1];
-      }
-      const isWood = f.layer?.id === 'landcover_wood';
-      const step = isWood ? 0.00022 : 0.00038;
-      let placed = 0;
-      for (let x = minX + step*0.4; x < maxX && placed < (isWood ? 16 : 6) && spots.length < 220; x += step) {
-        for (let y = minY + step*0.4; y < maxY && placed < (isWood ? 16 : 6) && spots.length < 220; y += step) {
-          const jx = x + ((Math.sin(x*12345 + y*54321) * 0.35) * step);
-          const jy = y + ((Math.cos(x*54321 - y*12345) * 0.35) * step);
-          if (pointInRing(jx, jy, ring)) {
-            spots.push({ lng: jx, lat: jy, sc: (isWood ? 1.1 : 0.85) + (Math.abs(Math.sin(jx*9999)) * 0.45) });
-            placed++;
-          }
-        }
-      }
-    }
-  }
-  // Street-side trees matching CapitalRift screenshot 17 & 57!
-  for (let i = 0; i < roadPathCache.length && spots.length < 260; i += 2) {
-    const coords = roadPathCache[i].coords;
-    if (coords.length < 2) continue;
-    const p = coords[Math.floor(coords.length / 2)];
-    const n = coords[Math.min(coords.length - 1, Math.floor(coords.length / 2) + 1)];
-    const dx = n[0] - p[0], dy = n[1] - p[1], l = Math.hypot(dx, dy) || 1;
-    const off = 0.00011;
-    const tx = p[0] + (-dy/l)*off, ty = p[1] + (dx/l)*off;
-    spots.push({ lng: tx, lat: ty, sc: 0.85 });
-  }
-  if (spots.length === 0) return;
-
-  // Dual CapitalRift tree species: (A) Stacked 4-tier faceted Conifer Pine cones (R01) & (B) Forked-trunk Deciduous Blobs (C07)
-  const pineSpots = [], oakSpots = [];
-  spots.forEach((sp, i) => ((i % 3 === 0) ? pineSpots : oakSpots).push(sp));
-
-  const dummy = new THREE.Object3D();
-  if (pineSpots.length > 0) {
-    const pTrunkGeo = new THREE.CylinderGeometry(0.32, 0.50, 2.2, 6);
-    const pTrunkMat = new THREE.MeshStandardMaterial({ color: 0x6b4226, roughness: 0.9 });
-    const pFoliageGeo = mergeGeos([
+// Shared low-poly tree kit (built once, instanced everywhere)
+let TREE_KIT = null;
+function getTreeKit() {
+  if (TREE_KIT) return TREE_KIT;
+  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6e432a, roughness: 0.92, flatShading: true });
+  const leafMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.82, flatShading: true });
+  TREE_KIT = {
+    trunkMat, leafMat,
+    pineTrunk: new THREE.CylinderGeometry(0.32, 0.50, 2.2, 6).translate(0, 1.1, 0),
+    pineLeaf: mergeGeos([
       makeTranslatedGeo(new THREE.ConeGeometry(2.6, 3.0, 6), 0, 3.2, 0, 0, 0.1, 0),
       makeTranslatedGeo(new THREE.ConeGeometry(2.2, 2.7, 6), 0, 4.9, 0, 0, 0.55, 0),
       makeTranslatedGeo(new THREE.ConeGeometry(1.7, 2.4, 6), 0, 6.4, 0, 0, 0.25, 0),
       makeTranslatedGeo(new THREE.ConeGeometry(1.1, 1.9, 6), 0, 7.6, 0, 0, 0.75, 0)
-    ]);
-    const pFoliageMat = new THREE.MeshStandardMaterial({ color: 0x526e22, roughness: 0.84, flatShading: true });
-    const ptInst = new THREE.InstancedMesh(pTrunkGeo, pTrunkMat, pineSpots.length);
-    const pfInst = new THREE.InstancedMesh(pFoliageGeo, pFoliageMat, pineSpots.length);
-    ptInst.castShadow = true; pfInst.castShadow = true; pfInst.receiveShadow = true;
-    pineSpots.forEach((sp, i) => {
-      const m = lngLatToMeters(sp.lng, sp.lat), sc = sp.sc;
-      dummy.position.set(m.x, 1.1 * sc, m.z);
-      dummy.rotation.set(0, (i * 1.1) % Math.PI, 0);
-      dummy.scale.set(sc, sc, sc);
-      dummy.updateMatrix();
-      ptInst.setMatrixAt(i, dummy.matrix);
-      dummy.position.set(m.x, 0, m.z);
-      dummy.updateMatrix();
-      pfInst.setMatrixAt(i, dummy.matrix);
-    });
-    treeGroup.add(ptInst, pfInst);
-  }
-
-  if (oakSpots.length > 0) {
-    const oTrunkGeo = mergeGeos([
+    ]),
+    oakTrunk: mergeGeos([
       makeTranslatedGeo(new THREE.CylinderGeometry(0.32, 0.52, 2.8, 6), 0, 1.4, 0),
       makeTranslatedGeo(new THREE.CylinderGeometry(0.18, 0.28, 1.8, 5), 0.55, 2.9, 0.25, 0.2, 0, -0.45),
       makeTranslatedGeo(new THREE.CylinderGeometry(0.18, 0.28, 1.7, 5), -0.50, 2.85, -0.25, -0.2, 0, 0.42)
-    ]);
-    const oTrunkMat = new THREE.MeshStandardMaterial({ color: 0x6e432a, roughness: 0.92, flatShading: true });
-    const oLeafGeo = mergeGeos([
+    ]),
+    oakLeaf: mergeGeos([
       makeTranslatedGeo(new THREE.IcosahedronGeometry(2.1, 0), -0.85, 4.3, -0.35, 0.3, 0.5, 0),
-      makeTranslatedGeo(new THREE.IcosahedronGeometry(2.0, 0),  0.95, 4.5,  0.40, 0.1, 1.2, 0.2),
+      makeTranslatedGeo(new THREE.IcosahedronGeometry(2.0, 0), 0.95, 4.5, 0.40, 0.1, 1.2, 0.2),
       makeTranslatedGeo(new THREE.IcosahedronGeometry(1.75, 0), 0.05, 5.7, -0.10, 0.6, 0.2, 0.4)
-    ]);
-    const oLeafMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.80, flatShading: true });
-    const otInst = new THREE.InstancedMesh(oTrunkGeo, oTrunkMat, oakSpots.length);
-    const olInst = new THREE.InstancedMesh(oLeafGeo, oLeafMat, oakSpots.length);
-    otInst.castShadow = true; olInst.castShadow = true; olInst.receiveShadow = true;
-    const tmpC = new THREE.Color();
-    const oakPalette = [0x76982e, 0x84a836, 0x678a26, 0x92b43d];
-    oakSpots.forEach((sp, i) => {
-      const m = lngLatToMeters(sp.lng, sp.lat), sc = sp.sc;
-      dummy.position.set(m.x, 0, m.z);
-      dummy.rotation.set(0, (i * 2.13) % (Math.PI * 2), 0);
-      dummy.scale.set(sc, sc, sc);
-      dummy.updateMatrix();
-      otInst.setMatrixAt(i, dummy.matrix);
-      olInst.setMatrixAt(i, dummy.matrix);
-      olInst.setColorAt(i, tmpC.setHex(oakPalette[i % oakPalette.length]));
-    });
-    if (olInst.instanceColor) olInst.instanceColor.needsUpdate = true;
-    treeGroup.add(otInst, olInst);
+    ]),
+    // tall columnar poplar / cypress
+    poplarTrunk: new THREE.CylinderGeometry(0.22, 0.36, 2.0, 5).translate(0, 1.0, 0),
+    poplarLeaf: mergeGeos([
+      makeTranslatedGeo(new THREE.IcosahedronGeometry(1.35, 0).scale(1, 2.6, 1), 0, 5.0, 0, 0, 0.4, 0),
+      makeTranslatedGeo(new THREE.IcosahedronGeometry(1.0, 0).scale(1, 1.8, 1), 0.2, 7.6, 0.1, 0, 1.1, 0)
+    ]),
+    // rounded street-tree / maple: one big soft crown on a clean trunk
+    mapleTrunk: new THREE.CylinderGeometry(0.22, 0.34, 2.6, 6).translate(0, 1.3, 0),
+    mapleLeaf: mergeGeos([
+      makeTranslatedGeo(new THREE.IcosahedronGeometry(1.9, 1), 0, 4.1, 0, 0, 0.3, 0),
+      makeTranslatedGeo(new THREE.IcosahedronGeometry(1.2, 0), 0.9, 3.6, 0.6, 0.2, 0.9, 0)
+    ]),
+    shrub: mergeGeos([
+      makeTranslatedGeo(new THREE.IcosahedronGeometry(0.95, 0), 0, 0.7, 0, 0, 0.3, 0),
+      makeTranslatedGeo(new THREE.IcosahedronGeometry(0.75, 0), 0.8, 0.55, 0.3, 0.4, 0.9, 0),
+      makeTranslatedGeo(new THREE.IcosahedronGeometry(0.7, 0), -0.6, 0.5, -0.5, 0.1, 1.5, 0.3)
+    ])
+  };
+  return TREE_KIT;
+}
+const TREE_GREENS = {
+  pine: [0x3f5e24, 0x4b6a26, 0x36541f, 0x557429],
+  oak: [0x5f862b, 0x6d9431, 0x547a27, 0x7a9e35, 0x638a2a],
+  poplar: [0x5d8a2e, 0x6c9634, 0x52792a],
+  maple: [0x6c9834, 0x78a33a, 0x62892e, 0x84a83c, 0x6c9834, 0x78a33a, 0x62892e, 0xb8a03a], // rare warm accent
+  shrub: [0x557d2e, 0x628a33, 0x6e9035, 0x4d7229]
+};
+const treeHash = (x, y) => { const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return s - Math.floor(s); };
+
+function rebuild3DTreesInView() {
+  if (!treeGroup || !map || map.getZoom() < 14.78) return;
+  while (treeGroup.children.length) { const o = treeGroup.children[0]; treeGroup.remove(o); if (o.isInstancedMesh) o.dispose(); }
+  if (!S.layers.trees || S.settings.trees === false) return;
+
+  const dd = Math.min(1.5, Math.max(0.5, Number(S.settings.detailDist) || 1));
+  const BUDGET = Math.round(4200 * dd);
+  const center = map.getCenter();
+  const cosLat = Math.cos(center.lat * Math.PI / 180);
+  const R = 0.017 * (0.75 + 0.5 * dd); // ~1.7-2.6 km
+  const mPerDegLat = 111320, mPerDegLng = 111320 * cosLat;
+
+  // Coarse 6 m occupancy grid of building footprints so trees never grow through buildings
+  const occ = new Set();
+  const OC = 6;
+  for (const f of (window._lastBldgFeats || [])) {
+    const g = f.geometry;
+    if (!g) continue;
+    const rings = g.type === 'Polygon' ? [g.coordinates[0]] : g.type === 'MultiPolygon' ? g.coordinates.map(p => p[0]) : [];
+    for (const ring of rings) {
+      if (!ring || ring.length < 3) continue;
+      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+      for (const p of ring) { if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0]; if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1]; }
+      if (Math.abs(x0 - center.lng) > R * 1.2 || Math.abs(y0 - center.lat) > R * 1.2) continue;
+      const gx0 = Math.floor(x0 * mPerDegLng / OC), gx1 = Math.floor(x1 * mPerDegLng / OC);
+      const gy0 = Math.floor(y0 * mPerDegLat / OC), gy1 = Math.floor(y1 * mPerDegLat / OC);
+      if ((gx1 - gx0) * (gy1 - gy0) > 900) continue; // giant footprints are usually stadiums/landmarks
+      for (let gx = gx0; gx <= gx1; gx++) for (let gy = gy0; gy <= gy1; gy++) occ.add(gx + ',' + gy);
+    }
   }
+  const blocked = (lng, lat) => occ.has(Math.floor(lng * mPerDegLng / OC) + ',' + Math.floor(lat * mPerDegLat / OC));
+
+  const spots = { pine: [], oak: [], poplar: [], maple: [], shrub: [] };
+  let total = 0;
+  const push = (kind, lng, lat, sc) => { spots[kind].push({ lng, lat, sc }); total++; };
+
+  // ---- Parks, woods & lawns: density follows real area, with natural clumps and open meadows ----
+  const treeLayers = ['landcover_wood', 'park', 'landcover_grass', 'landuse_cemetery'].filter(id => map.getLayer(id));
+  if (treeLayers.length) {
+    const polys = [];
+    for (const f of map.queryRenderedFeatures({ layers: treeLayers })) {
+      const g = f.geometry;
+      if (!g) continue;
+      const rings = g.type === 'Polygon' ? [g.coordinates[0]] : g.type === 'MultiPolygon' ? g.coordinates.map(p => p[0]) : [];
+      for (const ring of rings) {
+        if (!ring || ring.length < 3) continue;
+        let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+        for (const p of ring) { if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0]; if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1]; }
+        // clip to the tree radius
+        x0 = Math.max(x0, center.lng - R / cosLat); x1 = Math.min(x1, center.lng + R / cosLat);
+        y0 = Math.max(y0, center.lat - R); y1 = Math.min(y1, center.lat + R);
+        if (x0 >= x1 || y0 >= y1) continue;
+        const d = Math.hypot(((x0 + x1) / 2 - center.lng) * cosLat, (y0 + y1) / 2 - center.lat);
+        // OSM parks & gardens arrive as landcover_grass with a park-like subclass: give them park density
+        const sub = String(f.properties?.subclass || '');
+        const kind = f.layer.id === 'landcover_grass' && /park|garden|village_green|recreation|playground|cemetery|zoo/.test(sub) ? 'park' : f.layer.id;
+        polys.push({ ring, x0, x1, y0, y1, d, kind });
+      }
+    }
+    polys.sort((a, b) => a.d - b.d);
+    for (const P of polys) {
+      if (total >= BUDGET) break;
+      const isWood = P.kind === 'landcover_wood';
+      const isGrass = P.kind === 'landcover_grass';
+      const spacing = (isWood ? 10 : isGrass ? 24 : 12.5) / Math.sqrt(Math.min(1.2, dd + 0.2));
+      const stLat = spacing / mPerDegLat, stLng = spacing / mPerDegLng;
+      for (let y = P.y0 + stLat * 0.5; y < P.y1 && total < BUDGET; y += stLat) {
+        for (let x = P.x0 + stLng * 0.5; x < P.x1 && total < BUDGET; x += stLng) {
+          const hx = treeHash(x * 1e4, y * 1e4), hy = treeHash(y * 1e4 + 7.3, x * 1e4 - 3.1);
+          const jx = x + (hx - 0.5) * stLng * 0.9, jy = y + (hy - 0.5) * stLat * 0.9;
+          // low-frequency clump noise (in meters) leaves open lawns between groves in parks
+          const mx = jx * mPerDegLng / 55, my = jy * mPerDegLat / 55;
+          const clump = Math.sin(mx) * Math.cos(my * 1.3) + Math.sin(mx * 0.47 + my * 0.71) * 0.8;
+          if (!isWood && clump < (isGrass ? 0.55 : -0.3)) continue;
+          if (!pointInRing(jx, jy, P.ring) || blocked(jx, jy)) continue;
+          const r = treeHash(jx * 3e4, jy * 3e4);
+          const sc = 1.25 + r * 0.75; // mature park trees: 10-18 m tall
+          let kind;
+          if (isWood) kind = r < 0.38 ? 'pine' : r < 0.82 ? 'oak' : r < 0.9 ? 'poplar' : 'shrub';
+          else kind = r < 0.12 ? 'pine' : r < 0.5 ? 'oak' : r < 0.7 ? 'maple' : r < 0.8 ? 'poplar' : 'shrub';
+          // shrubs hug the edges of groves
+          if (!isWood && clump < 0.05 && r > 0.35) kind = 'shrub';
+          push(kind, jx, jy, sc);
+        }
+      }
+    }
+  }
+
+  // ---- Street trees: lined up along both sides of real streets ----
+  const streetBudget = Math.round(900 * dd);
+  let streetCount = 0;
+  const off = 9.5;
+  for (let i = 0; i < roadPathCache.length && streetCount < streetBudget && total < BUDGET + streetBudget; i++) {
+    const { coords, cumM, totalM } = roadPathCache[i];
+    if (!coords || coords.length < 2 || totalM < 40) continue;
+    const every = 15 + (i % 3) * 3;
+    let seg = 0;
+    for (let s = 8; s < totalM - 6 && streetCount < streetBudget; s += every) {
+      while (seg < cumM.length - 2 && cumM[seg + 1] < s) seg++;
+      const a = coords[seg], b = coords[seg + 1];
+      const segLen = (cumM[seg + 1] - cumM[seg]) || 1;
+      const t = (s - cumM[seg]) / segLen;
+      const lng = a[0] + (b[0] - a[0]) * t, lat = a[1] + (b[1] - a[1]) * t;
+      const dxm = (b[0] - a[0]) * mPerDegLng, dym = (b[1] - a[1]) * mPerDegLat, L = Math.hypot(dxm, dym) || 1;
+      for (const side of [-1, 1]) {
+        const tl = lng + (-dym / L) * off * side / mPerDegLng, tt = lat + (dxm / L) * off * side / mPerDegLat;
+        if (Math.abs(tl - center.lng) * cosLat > R || Math.abs(tt - center.lat) > R) continue;
+        if (blocked(tl, tt)) continue;
+        if (treeHash(tl * 2e4, tt * 2e4) < 0.18) continue; // natural gaps
+        push(treeHash(tt * 5e4, tl * 5e4) < 0.7 ? 'maple' : 'oak', tl, tt, 1.0 + treeHash(tl, tt) * 0.35);
+        streetCount++;
+      }
+    }
+  }
+  if (!total) return;
+
+  const K = getTreeKit();
+  const dummy = new THREE.Object3D();
+  const col = new THREE.Color();
+  const addSpecies = (list, trunkGeo, leafGeo, palette, rotStep) => {
+    if (!list.length) return;
+    const leaf = new THREE.InstancedMesh(leafGeo, K.leafMat, list.length);
+    const trunk = trunkGeo ? new THREE.InstancedMesh(trunkGeo, K.trunkMat, list.length) : null;
+    leaf.castShadow = true; leaf.receiveShadow = true;
+    if (trunk) trunk.castShadow = true;
+    list.forEach((sp, i) => {
+      const m = lngLatToMeters(sp.lng, sp.lat);
+      dummy.position.set(m.x, 0, m.z);
+      dummy.rotation.set(0, (i * rotStep) % (Math.PI * 2), 0);
+      dummy.scale.set(sp.sc, sp.sc * (0.9 + treeHash(i, sp.sc) * 0.25), sp.sc);
+      dummy.updateMatrix();
+      leaf.setMatrixAt(i, dummy.matrix);
+      if (trunk) trunk.setMatrixAt(i, dummy.matrix);
+      const pick = palette[Math.floor(treeHash(sp.lng * 9e3, sp.lat * 9e3) * palette.length)];
+      col.setHex(pick).multiplyScalar(0.92 + treeHash(sp.lat * 7e3, i) * 0.16);
+      leaf.setColorAt(i, col);
+    });
+    if (leaf.instanceColor) leaf.instanceColor.needsUpdate = true;
+    treeGroup.add(leaf);
+    if (trunk) treeGroup.add(trunk);
+  };
+  addSpecies(spots.pine, K.pineTrunk, K.pineLeaf, TREE_GREENS.pine, 1.1);
+  addSpecies(spots.oak, K.oakTrunk, K.oakLeaf, TREE_GREENS.oak, 2.13);
+  addSpecies(spots.poplar, K.poplarTrunk, K.poplarLeaf, TREE_GREENS.poplar, 0.7);
+  addSpecies(spots.maple, K.mapleTrunk, K.mapleLeaf, TREE_GREENS.maple, 1.7);
+  addSpecies(spots.shrub, null, K.shrub, TREE_GREENS.shrub, 2.9);
 }
 
 function buildGlobalBiomeGeoJSON() {
@@ -6599,6 +7347,7 @@ const ALL_SETTINGS_THEMES = [
 ];
 
 const SETTINGS_COMPARE_PREVIEWS = {
+  worldLook: { title:'World look', opts:[['Stylized','Painted store-bought globe, puffy cartoon clouds, embossed mountains. Light on any laptop.'],['Realistic','Satellite Earth, real cloud photos, raised 3D mountains and haze. Needs a stronger GPU (Ultra).']] },
   reflections: { title:'Reflections', opts:[['Off','Flat shading'],['Low','Sky tint'],['Medium','Fresnel panes'],['High','Crisp glass']] },
   softShadows: { title:'Soft shadows', opts:[['Off','Crisp hard'],['Low','2x2 PCF'],['Medium','PCF soft'],['High','Ultra soft']] },
   toneCurve: { title:'Tone curve', opts:[['Filmic','Rich rolloff'],['AgX','True color'],['Neutral','Unmapped']] },
@@ -6612,10 +7361,10 @@ function setSetting(key, val, rebuild = false) {
   S.settings[key] = val;
   if (key === 'preset') {
     const pMap = {
-      Low:    { shadows:false, shadowRes:1024, bloom:false, ao:false, waterGlint:false, bounceLight:false, gi:'Off', reflections:'Off', softShadows:'Off', pedCrowds:'Light', carTraffic:'Light', detailDist:0.5, terrainRelief:false },
-      Medium: { shadows:true,  shadowRes:1024, bloom:false, ao:true,  waterGlint:true,  bounceLight:true,  gi:'Medium', reflections:'Low', softShadows:'Low', pedCrowds:'Normal', carTraffic:'Normal', detailDist:0.75, terrainRelief:true },
-      High:   { shadows:true,  shadowRes:2048, bloom:true,  ao:true,  waterGlint:true,  bounceLight:true,  gi:'High', reflections:'Medium', softShadows:'Medium', pedCrowds:'Normal', carTraffic:'Normal', detailDist:1, terrainRelief:true },
-      Ultra:  { shadows:true,  shadowRes:4096, bloom:true,  ao:true,  waterGlint:true,  bounceLight:true,  gi:'Ultra', reflections:'High', softShadows:'High', pedCrowds:'Busy', carTraffic:'Busy', detailDist:1.5, terrainRelief:true }
+      Low:    { shadows:false, shadowRes:1024, bloom:false, ao:false, waterGlint:false, bounceLight:true, gi:'Low', reflections:'Off', softShadows:'Off', pedCrowds:'Light', carTraffic:'Light', detailDist:0.5, terrainRelief:true, worldLook:'Stylized' },
+      Medium: { shadows:true,  shadowRes:1024, bloom:false, ao:true,  waterGlint:true,  bounceLight:true,  gi:'Medium', reflections:'Low', softShadows:'Low', pedCrowds:'Normal', carTraffic:'Normal', detailDist:0.75, terrainRelief:true, worldLook:'Stylized' },
+      High:   { shadows:true,  shadowRes:2048, bloom:true,  ao:true,  waterGlint:true,  bounceLight:true,  gi:'High', reflections:'Medium', softShadows:'Medium', pedCrowds:'Normal', carTraffic:'Normal', detailDist:1, terrainRelief:true, worldLook:'Stylized' },
+      Ultra:  { shadows:true,  shadowRes:4096, bloom:true,  ao:true,  waterGlint:true,  bounceLight:true,  gi:'Ultra', reflections:'High', softShadows:'High', pedCrowds:'Busy', carTraffic:'Busy', detailDist:1.5, terrainRelief:true, worldLook:'Realistic' }
     }[val];
     if (pMap) Object.assign(S.settings, pMap);
   }
@@ -6680,11 +7429,7 @@ function applyGraphicsAndVisualSettings(rebuild = false) {
       window._terrainEx = null;
       updateEarthTerrain();
     }
-    const cloudVis = s.clouds !== false ? 'visible' : 'none';
-    if (window._lastCloudVis !== cloudVis && map.getLayer('cr-clouds-layer')) {
-      window._lastCloudVis = cloudVis;
-      map.setLayoutProperty('cr-clouds-layer', 'visibility', cloudVis);
-    }
+    applyWorldLook(); // switches globe imagery, clouds, borders, labels and terrain when the look or Clouds changes
     const wgOp = s.waterGlint !== false ? 0.55 : 0.0;
     if (window._lastWgOp !== wgOp && map.getLayer('cr-water-shore')) {
       window._lastWgOp = wgOp;
@@ -6791,6 +7536,7 @@ function renderSettingsModalContent(bodyEl) {
       ${row('Ambient occlusion', seg('ao', [[true,'On'],[false,'Off']]))}
       ${row('Water glint', seg('waterGlint', [[true,'On'],[false,'Off']]))}
       ${row('Anti-aliasing', seg('aa', [[true,'On'],[false,'Off']]))}
+      ${row('World look', seg('worldLook', [['Stylized','Stylized globe'],['Realistic','Realistic Earth']]), '', 'worldLook')}
       ${row('Terrain relief', seg('terrainRelief', [[true,'On'],[false,'Off']]))}
       ${row('3D cart minigames', seg('cartMinigames3D', [[true,'On'],[false,'Flat']]), 'live')}`;
   } else if (st === 'lighting') {
