@@ -8,6 +8,7 @@
 <script src="https://unpkg.com/maplibre-gl@5.1.0/dist/maplibre-gl.js"></script>
 <script src="https://unpkg.com/three@0.149.0/build/three.min.js"></script>
 <script src="https://unpkg.com/polygon-clipping@0.15.7/dist/polygon-clipping.umd.js"></script>
+<script src="https://unpkg.com/pmtiles@3.2.1/dist/pmtiles.js"></script>
 <style>
   :root {
     --bg-app: #04060a;
@@ -1867,6 +1868,50 @@ function autoTiltForZoom(z) {
   return Math.min(44, 40 + (z - 9) * 0.8);
 }
 
+// ---- BUILDINGS: Overture Maps ------------------------------------------------------------------------
+// OpenStreetMap alone has outlines for only part of the world's buildings (big cities are well mapped, small
+// towns often have just a handful). Overture Maps publishes OSM's buildings merged with Microsoft's and
+// Google's machine-traced footprints, as one free tile file, so every town gets its buildings.
+const OVERTURE_FALLBACK_RELEASE = '2026-12-16.0';
+let BLDG_SRC = 'openmaptiles'; // becomes 'overture' once that source is set up
+async function resolveOvertureBuildings() {
+  if (typeof pmtiles === 'undefined' || !maplibregl.addProtocol) return null;
+  try {
+    if (!window._pmtilesProtocol) { window._pmtilesProtocol = new pmtiles.Protocol(); maplibregl.addProtocol('pmtiles', window._pmtilesProtocol.tile); }
+  } catch { return null; }
+  // newest release, looked up at most once a day (releases come out monthly; old ones are retired)
+  let rel = null;
+  try {
+    const c = JSON.parse(localStorage.getItem('pc_overture_release') || 'null');
+    if (c && Date.now() - c.at < 864e5) rel = c.rel;
+  } catch {}
+  if (!rel) {
+    try {
+      const ctl = new AbortController(); const to = setTimeout(() => ctl.abort(), 3500);
+      const cat = await (await fetch('https://stac.overturemaps.org/catalog.json', { signal: ctl.signal })).json();
+      clearTimeout(to);
+      const rels = (cat.links || []).filter(l => l.rel === 'child').map(l => (l.href.match(/(\d{4}-\d{2}-\d{2}\.\d+)/) || [])[1]).filter(Boolean).sort();
+      rel = rels[rels.length - 1] || null;
+      if (rel) localStorage.setItem('pc_overture_release', JSON.stringify({ rel, at: Date.now() }));
+    } catch {}
+  }
+  return `https://tiles.overturemaps.org/${rel || OVERTURE_FALLBACK_RELEASE}/buildings.pmtiles`;
+}
+// Height in metres from either source: OSM tiles say render_height, Overture says height / num_floors
+function bldgHeight(p) {
+  if (!p) return NaN;
+  const rh = Number(p.render_height); if (rh > 0) return rh;
+  const h = Number(p.height); if (h > 0) return h;
+  const n = Number(p.num_floors); if (n > 0) return n * 3.4;
+  return NaN;
+}
+function bldgMinHeight(p) { return Number(p?.render_min_height ?? p?.min_height) || 0; }
+function bldgName(p) { return p ? (p.name || p['@name'] || null) : null; }
+// the same, as a style expression
+const BLDG_H_EXPR = ['coalesce', ['get', 'render_height'], ['get', 'height'],
+  ['case', ['has', 'num_floors'], ['*', ['to-number', ['get', 'num_floors']], 3.4], 8]];
+const BLDG_MINH_EXPR = ['coalesce', ['get', 'render_min_height'], ['get', 'min_height'], 0];
+
 async function initRealWorldMap() {
   registerCloudProtocol();
   registerGlobeProtocol();
@@ -1875,8 +1920,9 @@ async function initRealWorldMap() {
   startTileUpkeep();
   let styleJson;
   try {
-    const res = await fetch('https://tiles.openfreemap.org/styles/liberty');
+    const [res, ovUrl] = await Promise.all([fetch('https://tiles.openfreemap.org/styles/liberty'), resolveOvertureBuildings()]);
     styleJson = await res.json();
+    window._overtureUrl = ovUrl;
     applyMapStyle(styleJson);
   } catch (e) {
     toast('OpenFreeMap unreachable — check network connection', 'red');
@@ -1921,13 +1967,14 @@ async function initRealWorldMap() {
     } catch (err) {}
 
     // Ensure clickable building-footprint layer exists at all street zooms (z >= 13)
-    if (map.getSource('openmaptiles') && !map.getLayer('building-footprint')) {
+    if (map.getSource(BLDG_SRC) && !map.getLayer('building-footprint')) {
       const b3dIdx = styleJson.layers.findIndex(l => l.id === 'building-3d');
       map.addLayer({
         id: 'building-footprint',
         type: 'fill',
-        source: 'openmaptiles',
+        source: BLDG_SRC,
         'source-layer': 'building',
+        filter: BLDG_SRC === 'overture' ? ['!=', ['get', 'is_underground'], true] : ['all'],
         minzoom: 13,
         paint: {
           'fill-color': '#6b675e',
@@ -2197,7 +2244,7 @@ async function initRealWorldMap() {
   });
 
   // New street tiles arrived: let the streamer pick up buildings that were missing before
-  map.on('data', e => { if (e.sourceId === 'openmaptiles' && e.tile) STREAM.tilesChanged = true; });
+  map.on('data', e => { if ((e.sourceId === 'openmaptiles' || e.sourceId === BLDG_SRC) && e.tile) STREAM.tilesChanged = true; });
 
   map.on('mousedown', e => { if (e.originalEvent.button === 2) window._userAdjustedPitch = true; });
 
@@ -2283,6 +2330,24 @@ function applyWorldLook(force = false) {
 
 function applyMapStyle(style) {
   style.light = { anchor: 'viewport', color: '#ffe8c8', intensity: 0.48, position: [1.5, 48, 32] };
+
+  // Buildings from Overture (OSM + machine-traced footprints) when it's reachable
+  if (window._overtureUrl) {
+    style.sources.overture = {
+      type: 'vector', url: 'pmtiles://' + window._overtureUrl, promoteId: 'id',
+      attribution: '<a href="https://overturemaps.org" target="_blank">Overture Maps</a> (OSM, Microsoft, Google buildings)'
+    };
+    const swapH = v => Array.isArray(v)
+      ? (v[0] === 'get' && v[1] === 'render_height' ? BLDG_H_EXPR : v[0] === 'get' && v[1] === 'render_min_height' ? BLDG_MINH_EXPR : v.map(swapH))
+      : v;
+    for (const l of style.layers) {
+      if (l.source !== 'openmaptiles' || l['source-layer'] !== 'building') continue;
+      l.source = 'overture';
+      l.filter = ['!=', ['get', 'is_underground'], true];
+      if (l.paint) for (const k of Object.keys(l.paint)) l.paint[k] = swapH(l.paint[k]);
+    }
+    BLDG_SRC = 'overture';
+  }
 
   // Satellite + cloud sources
   style.sources['cr-bluemarble'] = { type: 'raster', tiles: [EARTH_SAT.blueMarble], tileSize: 256, maxzoom: 8 };
@@ -2468,11 +2533,11 @@ function applyMapStyle(style) {
         ['get', 'colour'],
         [
           'case',
-          ['>', ['coalesce', ['get', 'render_height'], 12], 140], '#667f96',
-          ['>', ['coalesce', ['get', 'render_height'], 12], 85],  '#8494a4',
-          ['>', ['coalesce', ['get', 'render_height'], 12], 50],  '#cbc3b4',
-          ['>', ['coalesce', ['get', 'render_height'], 12], 24],  '#9fa7b0',
-          ['>', ['coalesce', ['get', 'render_height'], 12], 12],  '#b5a793',
+          ['>', ['coalesce', BLDG_H_EXPR, 12], 140], '#667f96',
+          ['>', ['coalesce', BLDG_H_EXPR, 12], 85],  '#8494a4',
+          ['>', ['coalesce', BLDG_H_EXPR, 12], 50],  '#cbc3b4',
+          ['>', ['coalesce', BLDG_H_EXPR, 12], 24],  '#9fa7b0',
+          ['>', ['coalesce', BLDG_H_EXPR, 12], 12],  '#b5a793',
           '#c5bfb6'
         ]
       ];
@@ -3443,15 +3508,16 @@ function buildBuildingChunk(key, cx, cy, entries, lod = 0) {
   const PL = FACADE.plain, RT = FACADE.rooftex;
 
   for (const { f, ring, cLng, cLat } of entries) {
-    const fHash = cLng.toFixed(5) + ',' + cLat.toFixed(5) + ':' + Math.round(Number(f.properties?.render_height) || 0);
+    const fHash = cLng.toFixed(5) + ',' + cLat.toFixed(5) + ':' + Math.round(bldgHeight(f.properties) || 0);
     if (chunkSeen.has(fHash)) continue;
     chunkSeen.add(fHash);
     if (WORLD_LANDMARKS.some(lm => haversineMeters([cLng, cLat], [lm.lng, lm.lat]) < lm.suppressR)) continue;
     const areaM2 = polygonAreaMeters2(ring);
     if (areaM2 < 6) continue;
 
-    const rawH = Number(f.properties?.render_height);
-    const minH = Number(f.properties?.render_min_height) || 0;
+    if (f.properties?.is_underground === true) continue;
+    const rawH = bldgHeight(f.properties);
+    const minH = bldgMinHeight(f.properties);
     const pts = [];
     for (const pt of ring) {
       const m = lngLatToMeters(pt[0], pt[1]);
@@ -3756,9 +3822,9 @@ function rebuildVisibleThreeBuildingsAndRoads() {
 // the expensive part, so each tile pays it only once). Returns [{ z, items }] for the tiles currently drawn.
 const TILE_FEATS = new Map();
 // canonical z/x/y of the street tiles that are loaded and drawn right now (null if MapLibre hides that)
-function drawnVectorTiles() {
+function drawnVectorTiles(src = 'openmaptiles') {
   try {
-    const sc = map.style.sourceCaches?.openmaptiles || map.style.tileManagers?.openmaptiles;
+    const sc = map.style.sourceCaches?.[src] || map.style.tileManagers?.[src];
     if (!sc || !sc.getRenderableIds) return null;
     const out = new Set();
     for (const id of sc.getRenderableIds()) {
@@ -3769,7 +3835,8 @@ function drawnVectorTiles() {
   } catch { return null; }
 }
 function tileFeatures(sourceLayer, filter, process, deadline, tag = sourceLayer) {
-  const feats = map.querySourceFeatures('openmaptiles', filter ? { sourceLayer, filter } : { sourceLayer });
+  const src = sourceLayer === 'building' ? BLDG_SRC : 'openmaptiles';
+  const feats = map.querySourceFeatures(src, filter ? { sourceLayer, filter } : { sourceLayer });
   const groups = new Map();
   for (const f of feats) {
     const t = f.tile || { z: f._z, x: f._x, y: f._y }; // MapLibre v5: f.tile, older builds: f._z/_x/_y
@@ -3779,7 +3846,7 @@ function tileFeatures(sourceLayer, filter, process, deadline, tag = sourceLayer)
     g.push(f);
   }
   // drawn tiles with nothing of this kind still get a (empty) record, so "no water here" is known, not just unknown
-  const drawn = drawnVectorTiles();
+  const drawn = drawnVectorTiles(src);
   if (drawn) for (const tk of drawn) { const k = tag + '|' + tk; if (!groups.has(k)) groups.set(k, []); }
   const out = [];
   let complete = true;
@@ -5492,7 +5559,7 @@ function getOrCreateBuildingFromOSM(feature, clickLngLat, lot = null) {
   const cLat = ring.reduce((a, p) => a + p[1], 0) / ring.length;
 
   const id = 'osm_' + cLng.toFixed(5) + '_' + cLat.toFixed(5);
-  const h = Number(feature.properties?.render_height) || 14;
+  const h = bldgHeight(feature.properties) || 14;
   const footprint = polygonAreaMeters2(ring);
   let existing = S.buildings.find(x => x.id === id) || findHeroOrDynamicBuilding(cLng, cLat);
   if (existing) {
@@ -5507,7 +5574,7 @@ function getOrCreateBuildingFromOSM(feature, clickLngLat, lot = null) {
   const lotArea = lot ? lot.area : Math.round(footprint * 1.18);
   const ap = appraiseBuilding(cLng, cLat, footprint, h, lotArea);
   const floors = ap.floors, landVal = ap.landVal, appraised = ap.appraised;
-  const rawName = feature.properties?.name || `Building #${Math.abs(Math.round(cLng*100000)) % 900 + 100}`;
+  const rawName = bldgName(feature.properties) || `Building #${Math.abs(Math.round(cLng*100000)) % 900 + 100}`;
   const landlords = ['Lakefront Capital REIT', 'Dearborn Heritage Trust', 'Global Property REIT', 'Midwest Commercial Holdings'];
   const landlord = landlords[Math.abs(Math.round(cLat*10000)) % landlords.length];
 
@@ -6017,7 +6084,7 @@ function buildParcelJob(ix, iy) {
   const buildings = [], lines = [], waterPolys = [], farm = [];
   for (const r of recs('building')) for (const b of r.items) {
     if (b.cLng < margin[0] || b.cLng > margin[2] || b.cLat < margin[1] || b.cLat > margin[3]) continue;
-    buildings.push({ id: b.id, t: r.x + '/' + r.y, ring: b.ring, cLng: b.cLng, cLat: b.cLat, h: Number(b.f.properties?.render_height) || 0, name: b.f.properties?.name || null });
+    buildings.push({ id: b.id, t: r.x + '/' + r.y, ring: b.ring, cLng: b.cLng, cLat: b.cLat, h: bldgHeight(b.f.properties) || 0, name: bldgName(b.f.properties) });
   }
   for (const tag of ['proads', 'waterway']) for (const r of recs(tag)) for (const s of r.items) if (bbHitLL(s.bb, margin)) lines.push([s.a, s.b, s.hw]);
   for (const r of recs('water')) for (const w of r.items) if (bbHitLL(w.bb, margin)) waterPolys.push(w.poly);
@@ -6508,7 +6575,7 @@ function updateMapHoverTooltip(e) {
   const bFeats = bLayers.length ? map.queryRenderedFeatures(e.point, { layers: bLayers }) : [];
   if (bFeats.length > 0) {
     const f = bFeats[0];
-    const h = Number(f.properties?.render_height) || 14;
+    const h = bldgHeight(f.properties) || 14;
     const floors = Math.max(1, Math.round(h / 3.5));
     const geom = f.geometry;
     const ring = geom.type === 'Polygon' ? geom.coordinates[0] : (geom.type === 'MultiPolygon' ? geom.coordinates[0][0] : null);
@@ -6516,7 +6583,7 @@ function updateMapHoverTooltip(e) {
     const cLat = ring ? ring.reduce((a, p) => a + p[1], 0) / ring.length : e.lngLat.lat;
     const lot = findLotByFootprint(cLng, cLat) || findLotByFootprint(e.lngLat.lng, e.lngLat.lat);
     const hero = (lot && S.buildings.find(x => x.id === lot.buildingId)) || findHeroOrDynamicBuilding(cLng, cLat);
-    const name = hero ? hero.name : (lot ? lot.name : (f.properties?.name || 'OSM Real Building'));
+    const name = hero ? hero.name : (lot ? lot.name : (bldgName(f.properties) || 'Real Building'));
     if (lot && map.getSource('cr-hover-plot')) map.getSource('cr-hover-plot').setData({ type: 'FeatureCollection', features: [{ type: 'Feature', geometry: { type: 'Polygon', coordinates: lot.rings } }] });
     else clearHover();
     tip.innerHTML = `<strong>${name}</strong><div style="color:var(--text-muted)">${hero ? hero.type : 'Real Footprint'} · ${hero ? hero.floors : floors} floors${lot ? ` · ${lot.area.toLocaleString()} m² lot` : ''}</div><div style="color:var(--accent);margin-top:3px;">${lot ? `Building + lot ${fmtShort(lot.price)} · ` : ''}Click for Deed & 3D Interior</div>`;
