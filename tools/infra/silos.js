@@ -1,5 +1,6 @@
 // Pulls every man_made=silo in the lower 48 from Overpass, in 4x4 degree tiles, as points.
-// usage: node silos.js <outFile>
+// usage: node silos.js <outFile> [named]
+//   named: instead, places whose name or tags say they are a grain elevator (catches elevators whose silos aren't mapped)
 const fs = require('fs');
 const OUT = process.argv[2];
 const tiles = [];
@@ -9,7 +10,9 @@ const pts = fs.existsSync(OUT + '.part') ? JSON.parse(fs.readFileSync(OUT + '.pa
   for (const t of tiles) {
     const key = t.join(',');
     if (pts.done.includes(key)) continue;
-    const q = `[out:json][timeout:170];(nwr["man_made"="silo"](${key}););out center tags;`;
+    const q = process.argv[3] === 'named'
+      ? `[out:json][timeout:170];(nwr["name"~"grain elevator|elevator co|grain co|grain company|farmers elevator|co-?op elevator|cooperative elevator|grain terminal|grain marketing|elevator$",i](${key});nwr["industrial"="grain"](${key});nwr["building"="grain_silo"](${key}););out center tags;`
+      : `[out:json][timeout:170];(nwr["man_made"="silo"](${key}););out center tags;`;
     let ok = false;
     for (let i = 0; i < 5 && !ok; i++) {
       try {

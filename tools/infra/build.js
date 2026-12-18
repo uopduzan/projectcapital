@@ -24,7 +24,8 @@ const clean = s => String(s || '').replace(/&amp;/g, '&').trim();
 const title = s => clean(s).toLowerCase().replace(/\b([a-z])/g, m => m.toUpperCase()).replace(/\b(Llc|Lp|Inc|Co|Usa|Us)\b/g, m => m.toUpperCase());
 
 /* ---------- map layer ---------- */
-const infra = { v: 1, built: new Date().toISOString().slice(0, 10), sources: 'EIA Energy Atlas via NETL; EIA-820 (2025); HIFLD petroleum terminals; USDOT NTAD; OpenStreetMap', pipelines: [], refineries: [], terminals: [], ports: [], elevators: [], waterways: [] };
+const infra = { v: 1, built: new Date().toISOString().slice(0, 10), sources: 'EIA Energy Atlas via NETL; EIA-820 (2025); HIFLD petroleum terminals; USDOT NTAD; OpenStreetMap', pipelines: [], refineries: [], terminals: [], ports: [], elevators: [], waterways: [], ethanol: [], lanes: [], rail: [] };
+const has = f => fs.existsSync(path.join(RAW, f));
 for (const [kind, file] of [['crude', 'crude.geojson'], ['products', 'products.geojson'], ['hgl', 'hgl.geojson']]) {
   for (const f of rd(file).features) for (const l of lines(f)) {
     const c = dp(l, 0.003).map(p => [r4(p[0]), r4(p[1])]);
@@ -40,6 +41,15 @@ for (const f of rd('terminals.geojson').features) {
 for (const f of rd('ports.geojson').features) { const p = f.properties; infra.ports.push({ name: clean(p.port_name), tons: p.total, ll: f.geometry.coordinates.map(r4) }); }
 for (const f of rd('waterways.geojson').features) for (const l of lines(f)) { const c = dp(l, 0.01).map(p => [r3(p[0]), r3(p[1])]); if (c.length >= 2) infra.waterways.push({ n: clean(f.properties.route_name || f.properties.route_id || ''), c }); }
 
+if (has('ethanol.geojson')) for (const f of rd('ethanol.geojson').features) {
+  const p = f.properties; if (!f.geometry || /closed|idle/i.test(p.STATUS || '')) continue;
+  infra.ethanol.push({ name: title(p.NAME), co: title(p.OWNER), city: title(p.CITY), state: p.STATE, mmgy: Math.round(+p.CURRENTCAP || +p.NAMEPLATE || 0), rail: title(p.RAILROAD), ll: f.geometry.coordinates.slice(0, 2).map(r4) });
+}
+// global shipping lanes (Benden 2022, CC BY 4.0)
+if (has('shipping_lanes.geojson')) for (const f of rd('shipping_lanes.geojson').features) {
+  const t = String(f.properties.Type || f.properties.type || 'Minor');
+  for (const l of lines(f)) { const c = dp(l, t === 'Major' ? 0.04 : 0.06).map(p => [r3(p[0]), r3(p[1])]); if (c.length >= 2) infra.lanes.push({ t: t === 'Major' ? 3 : t === 'Middle' ? 2 : 1, c }); }
+}
 /* ---------- grain elevators: big silo clusters close to a rail line ---------- */
 let railMain = [];
 for (const f of rd('rail.geojson').features) { const p = f.properties; if (p.net !== 'M' || p.country !== 'US') continue; for (const l of lines(f)) railMain.push(l); }
@@ -66,6 +76,18 @@ if (fs.existsSync(path.join(RAW, 'silos.json'))) {
   }
 }
 
+// named elevators (OSM places called "... Elevator", "Grain Co", co-ops) fill in where the silos aren't mapped
+if (has('elev_named.json')) {
+  let added = 0;
+  for (const [lng, lat, name] of rd('elev_named.json')) {
+    if (!name || /water|space|passenger|lift|freight elevator|elevator (pitch|shaft|repair)/i.test(name)) continue;
+    if (infra.elevators.some(e => Math.abs(e.ll[0] - lng) < 0.02 && Math.abs(e.ll[1] - lat) < 0.02 && kmBetween(e.ll, [lng, lat]) < 1.2)) continue;
+    const rail = nearRailKm(lng, lat);
+    if (rail > 3) continue; // a commercial elevator sits on (or very near) the railroad
+    infra.elevators.push({ name: title(name), silos: 0, rail: rail <= 0.6, ll: [r4(lng), r4(lat)] }); added++;
+  }
+  console.log('named elevators added', added);
+}
 /* ---------- routing graph ---------- */
 // lines are snapped to a grid, split at junctions, chains of degree-2 nodes merged, geometry simplified
 function buildNet(srcLines, mode, snap, tol) {
@@ -111,12 +133,13 @@ function mergeChains(edges) { // join edges through nodes that only two edges of
   return edges;
 }
 const hwLines = [], railLines = [], pipeLines = { crude: [], products: [], hgl: [] }, waterLines = [];
-for (const f of rd('interstates.geojson').features) for (const l of lines(f)) hwLines.push(l);
+// trucks route on the full major-road network (interstates, US routes, major state highways) when it's downloaded
+for (const f of rd(has('nhs.geojson') ? 'nhs.geojson' : 'interstates.geojson').features) for (const l of lines(f)) hwLines.push(l);
 for (const l of railMain) railLines.push(l);
 for (const p of infra.pipelines) pipeLines[p.k].push(p.c);
 for (const w of infra.waterways) waterLines.push(w.c);
 let edges = [];
-edges.push(...mergeChains(buildNet(hwLines, 'road', 0.01, 0.01)));
+edges.push(...mergeChains(buildNet(hwLines, 'road', 0.01, 0.0035)));
 edges.push(...mergeChains(buildNet(railLines, 'rail', 0.01, 0.015)));
 for (const k of ['crude', 'products', 'hgl']) edges.push(...mergeChains(buildNet(pipeLines[k], 'pipe_' + k, 0.02, 0.005)));
 edges.push(...mergeChains(buildNet(waterLines, 'water', 0.02, 0.02)));
@@ -159,6 +182,8 @@ const E = edges.map(e => { const a = nid(e.mode, e.a, e.g[0]), b = nid(e.mode, e
   console.log('kept nodes', kept.length, 'of', nodes.length);
   nodes.length = 0; nodes.push(...kept); E.length = 0; E.push(...E2);
 }
+// main-line rail for the map layer: the merged rail edges
+for (const e of E) if (e[3] === 'rail' && e[4].length >= 2) infra.rail.push(e[4]);
 const modes = [...new Set(nodes.map(n => n[2]))];
 const net = { v: 1, modes, nodes: nodes.map(n => [n[0], n[1], modes.indexOf(n[2])]), edges: E.map(e => [e[0], e[1], e[2], modes.indexOf(e[3]), e[4].flat()]) };
 
@@ -166,6 +191,7 @@ fs.mkdirSync(OUT, { recursive: true });
 fs.writeFileSync(path.join(OUT, 'infra_us.json'), JSON.stringify(infra));
 fs.writeFileSync(path.join(OUT, 'net_us.json'), JSON.stringify(net));
 const sz = f => (fs.statSync(path.join(OUT, f)).size / 1e6).toFixed(2) + 'MB';
+console.log('ethanol', infra.ethanol.length, 'lanes', infra.lanes.length, 'rail lines', infra.rail.length);
 console.log('pipelines', infra.pipelines.length, 'refineries', infra.refineries.length, 'terminals', infra.terminals.length, 'ports', infra.ports.length, 'elevators', infra.elevators.length, 'waterways', infra.waterways.length);
 const byMode = {}; for (const e of E) byMode[e[3]] = (byMode[e[3]] || 0) + 1;
 console.log('net nodes', nodes.length, 'edges', E.length, JSON.stringify(byMode));

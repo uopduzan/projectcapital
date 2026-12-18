@@ -264,8 +264,9 @@ async function loadInfra() {
     const sites = [];
     j.refineries.forEach((r, i) => sites.push({ key: 'rf' + i, kind: 'refinery', name: r.name, sub: r.co, ll: r.ll, bpd: r.bpd, coker: r.coker, fcc: r.fcc, acc: new Set(['crude_oil']) }));
     j.terminals.forEach((t, i) => sites.push({ key: 'tm' + i, kind: 'terminal', name: t.name, sub: `${t.type} · ${t.city}, ${t.state}`, ll: t.ll, type: t.type, acc: termAccepts(t.type) }));
-    j.elevators.forEach((e, i) => sites.push({ key: 'el' + i, kind: 'elevator', name: e.name || 'Grain elevator', sub: `${e.silos} silos${e.rail ? ' · rail loading' : ''}`, ll: e.ll, rail: e.rail, acc: new Set(['corn', 'soybeans', 'wheat']) }));
-    j.ports.forEach((p, i) => sites.push({ key: 'pt' + i, kind: 'port', name: p.name, sub: `${(p.tons / 1e6).toFixed(1)}M tons a year`, ll: p.ll, acc: null }));
+    j.elevators.forEach((e, i) => sites.push({ key: 'el' + i, kind: 'elevator', silos: e.silos, name: e.name || 'Grain elevator', sub: `${e.silos} silos${e.rail ? ' · rail loading' : ''}`, ll: e.ll, rail: e.rail, acc: new Set(['corn', 'soybeans', 'wheat']) }));
+    j.ports.forEach((p, i) => sites.push({ key: 'pt' + i, kind: 'port', name: p.name, sub: `${(p.tons / 1e6).toFixed(1)}M tons a year`, ll: p.ll, tons: p.tons, acc: null }));
+    (j.ethanol || []).forEach((e, i) => sites.push({ key: 'et' + i, kind: 'ethanol', name: e.name, sub: `${e.mmgy ? e.mmgy + 'M gal a year · ' : ''}${e.city}, ${e.state}`, ll: e.ll, mmgy: e.mmgy, co: e.co, rail: e.rail, acc: new Set(['corn']) }));
     IND.sites = sites;
     IND.siteByKey = new Map(sites.map(s => [s.key, s]));
     return j;
@@ -702,20 +703,20 @@ function indShowRoute(id, g) {
 /* ---------- 8. real facilities: a window for each ---------- */
 function openFacility(key) {
   const s = IND.siteByKey && IND.siteByKey.get(key); if (!s) return;
-  const goods = s.kind === 'refinery' ? ['crude_oil'] : s.kind === 'elevator' ? ['corn', 'soybeans', 'wheat'] : s.kind === 'port' ? ['crude_oil', 'diesel', 'corn', 'soybeans', 'coal', 'iron_ore'] : [...(s.acc || [])];
+  const goods = s.kind === 'refinery' ? ['crude_oil'] : s.kind === 'ethanol' ? ['corn'] : s.kind === 'elevator' ? ['corn', 'soybeans', 'wheat'] : s.kind === 'port' ? ['crude_oil', 'diesel', 'corn', 'soybeans', 'coal', 'iron_ore'] : [...(s.acc || [])];
   const E = S.econ;
   const rows = goods.filter(g => goodById(g)).map(g => { const lp = E ? ECON.localPrice(E, g, s.ll[1], s.ll[0]) : null; return `<div class="fac-row"><span>${goodById(g).icon} ${goodName(g)}</span><b>${lp ? priceTag(g, lp.bid) : '—'}</b></div>`; }).join('');
   const mine = (S.zones || []).filter(z => { const P = IND.plans.get(z.id); return P && Object.values(P.goods).some(x => x.best && x.best.d.key === key); });
   const youKm = KM([S.player.lng, S.player.lat], s.ll);
-  const title = { refinery: 'Refinery', terminal: 'Fuel terminal', elevator: 'Grain elevator', port: 'Port' }[s.kind];
+  const title = { refinery: 'Refinery', terminal: 'Fuel terminal', elevator: 'Grain elevator', port: 'Port', ethanol: 'Ethanol plant' }[s.kind];
   const el = document.getElementById('left-tool-panel');
   el.innerHTML = `<i data-anchor hidden></i>
-    <div class="deed-head"><div><h3 class="deed-title">${s.name}</h3><div class="deed-sub">${title}${s.sub ? ' · ' + s.sub : ''}</div></div>
+    <div class="deed-head"><div><h3 class="deed-title">${s.name}</h3><div class="deed-sub"><i class="fac-dot" style="background:${SITE_COL[s.kind]}"></i>${title}${s.sub ? ' · ' + s.sub : ''}</div></div>
       <button class="ib" onclick="closeLeftPanel()" aria-label="Close">${ico('x')}</button></div>
     ${s.kind === 'refinery' ? `<div class="deed-stats" style="margin-top:8px;"><div><b>${(s.bpd / 1000).toFixed(0)}k</b><span>Barrels a day</span></div><div><b>${s.coker ? (s.coker / 1000).toFixed(0) + 'k' : 'No'}</b><span>Coker</span></div><div><b>${s.fcc ? (s.fcc / 1000).toFixed(0) + 'k' : 'No'}</b><span>Cat cracker</span></div><div><b>${Math.round(youKm)} km</b><span>From you</span></div></div>` : ''}
     <div style="font-size:12px;font-weight:700;margin-top:12px;">Buys here, today</div>
     <div class="fac-list">${rows || '<div class="ind-mute">Nothing listed.</div>'}</div>
-    <p class="deed-hint">${s.kind === 'refinery' ? 'Real plant from the EIA 2025 refinery capacity report. It buys crude from any of your oil fields that ship here.' : s.kind === 'elevator' ? 'Mapped grain silos beside the railroad. Your farms can haul grain here.' : s.kind === 'port' ? 'One of the 150 largest US ports by tonnage. Exports bulk goods, grain and fuels.' : 'Real petroleum terminal (EIA/HIFLD). Buys fuels from your refineries and wells.'}
+    <p class="deed-hint">${s.kind === 'refinery' ? 'Real plant from the EIA 2025 refinery capacity report. It buys crude from any of your oil fields that ship here.' : s.kind === 'ethanol' ? `Real ethanol plant (EIA/HIFLD)${s.co ? ', run by ' + s.co : ''}. It buys corn from your farms${s.rail ? '; served by ' + s.rail : ''}.` : s.kind === 'elevator' ? 'Mapped grain silos beside the railroad. Your farms can haul grain here.' : s.kind === 'port' ? 'One of the 150 largest US ports by tonnage. Exports bulk goods, grain and fuels.' : 'Real petroleum terminal (EIA/HIFLD). Buys fuels from your refineries and wells.'}
       ${mine.length ? `<br><b>Your sites shipping here:</b> ${mine.map(z => ZONE_TYPES[z.type].name.toLowerCase()).join(', ')}.` : ''}</p>`;
   window._panelAnchor = { lng: s.ll[0], lat: s.ll[1], h: 0 };
   el.classList.add('open');
@@ -730,8 +731,57 @@ function industryClickAt(e) {
 }
 
 /* ---------- 9. map layers: pipelines, sites, routes and moving trucks ---------- */
-const PIPE_COL = { crude: '#5d4037', products: '#e08a00', hgl: '#8e44ad' };
-const SITE_COL = { refinery: '#b45309', terminal: '#c27c0e', elevator: '#a1887f', port: '#1d4e89' };
+const PIPE_COL = { crude: '#6b4226', products: '#e8890c', hgl: '#8e44ad' };
+// one clear colour per kind of site
+const SITE_COL = { refinery: '#c62828', terminal: '#f5a524', port: '#1e3a8a', elevator: '#d4a017', ethanol: '#2e7d32' };
+const SITE_N = { refinery: 'Refineries', terminal: 'Fuel terminals', port: 'Ports', elevator: 'Grain elevators', ethanol: 'Ethanol plants' };
+// the map's industry layers, in groups you switch on and off from the row above the bottom menu
+const LAYER_GROUPS = [
+  { id: 'oil', n: 'Oil & Gas', col: '#c62828', icon: 'M12 3c3 4 6 7.5 6 11a6 6 0 0 1-12 0c0-3.5 3-7 6-11z', sites: ['refinery', 'terminal'], layers: ['ind-pipes-case', 'ind-pipes'],
+    legend: [['dot', SITE_COL.refinery, 'Refinery'], ['dot', SITE_COL.terminal, 'Fuel terminal'], ['line', PIPE_COL.crude, 'Crude pipeline'], ['line', PIPE_COL.products, 'Fuel pipeline'], ['line', PIPE_COL.hgl, 'Propane & NGL pipeline']] },
+  { id: 'ports', n: 'Ports & Shipping', col: '#1e3a8a', icon: 'M12 3v12M8 7h8M5 13c0 4 3 7 7 7s7-3 7-7M3 13h4M17 13h4', sites: ['port'], layers: ['ind-lanes', 'ind-water'],
+    legend: [['dot', SITE_COL.port, 'Port'], ['line', '#7cc4f0', 'Ocean shipping lane'], ['dash', '#4f8fc0', 'Inland waterway']] },
+  { id: 'farm', n: 'Farming', col: '#b8860b', icon: 'M12 21V9M12 9c0-3 2-5 5-6 0 3-2 5-5 6zM12 13c0-3-2-5-5-6 0 3 2 5 5 6zM12 17c0-3 2-5 5-6 0 3-2 5-5 6z', sites: ['elevator', 'ethanol'], layers: [],
+    legend: [['dot', SITE_COL.elevator, 'Grain elevator'], ['dot', SITE_COL.ethanol, 'Ethanol plant (buys corn)']] },
+  { id: 'rail', n: 'Rail', col: '#475569', icon: 'M7 3h10a2 2 0 0 1 2 2v9a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3V5a2 2 0 0 1 2-2zM5 10h14M8 21l2-4M16 21l-2-4', sites: [], layers: ['ind-rail-case', 'ind-rail'],
+    legend: [['rail', '#475569', 'Class I main line']] }
+];
+function indLayerState() {
+  if (!S.settings.indLayers) S.settings.indLayers = { oil: S.settings.infraLayer !== false, ports: false, farm: false, rail: false };
+  return S.settings.indLayers;
+}
+function applyIndLayers() {
+  if (!map || !map.getLayer('ind-sites')) return;
+  const st = indLayerState(), master = S.settings.infraLayer !== false;
+  const kinds = master ? LAYER_GROUPS.filter(g => st[g.id]).flatMap(g => g.sites) : [];
+  for (const g of LAYER_GROUPS) for (const id of g.layers) if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', master && st[g.id] ? 'visible' : 'none');
+  const inKinds = ['in', ['get', 'kind'], ['literal', kinds.length ? kinds : ['none']]];
+  // big sites show from far out; the many small ones only once you're closer
+  map.setFilter('ind-sites', ['all', inKinds, ['any', ['in', ['get', 'kind'], ['literal', ['refinery', 'port', 'ethanol']]], ['all', ['==', ['get', 'kind'], 'elevator'], ['>=', ['zoom'], 5.5]], ['>=', ['zoom'], 6.5]]]);
+  map.setFilter('ind-sites-label', ['all', inKinds, ['any', ['all', ['==', ['get', 'kind'], 'refinery'], ['>=', ['zoom'], 5.5]], ['all', ['==', ['get', 'kind'], 'port'], ['>=', ['zoom'], 6.5]], ['all', ['==', ['get', 'kind'], 'ethanol'], ['>=', ['zoom'], 8]], ['>=', ['zoom'], 10.5]]]);
+  for (const id of ['ind-sites', 'ind-sites-label']) map.setLayoutProperty(id, 'visibility', master && kinds.length ? 'visible' : 'none');
+  renderLayerBar();
+}
+function toggleIndLayer(id) {
+  const st = indLayerState();
+  if (id === 'all') { const on = !LAYER_GROUPS.every(g => st[g.id]); LAYER_GROUPS.forEach(g => st[g.id] = on); }
+  else st[id] = !st[id];
+  if (S.settings.infraLayer === false && Object.values(st).some(Boolean)) S.settings.infraLayer = true;
+  applyIndLayers(); saveState && saveState();
+}
+const svgI = d => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
+function renderLayerBar() {
+  let bar = document.getElementById('ind-layer-bar');
+  const hud = document.getElementById('hud-layer');
+  if (!bar && hud) { bar = document.createElement('div'); bar.id = 'ind-layer-bar'; bar.className = 'ptr'; bar.setAttribute('role', 'toolbar'); bar.setAttribute('aria-label', 'Industry map layers'); hud.appendChild(bar); }
+  if (!bar) return;
+  const st = indLayerState(), master = S.settings.infraLayer !== false;
+  bar.style.display = master ? '' : 'none';
+  const on = LAYER_GROUPS.filter(g => st[g.id]);
+  bar.innerHTML = `<span class="ilb-t">Map layers</span>${LAYER_GROUPS.map(g => `<button class="ilb-chip ${st[g.id] ? 'on' : ''}" style="--c:${g.col}" aria-pressed="${!!st[g.id]}" onclick="toggleIndLayer('${g.id}')">${svgI(g.icon)}<span>${g.n}</span></button>`).join('')}
+    <button class="ilb-chip ilb-all" aria-pressed="${on.length === LAYER_GROUPS.length}" onclick="toggleIndLayer('all')">${on.length === LAYER_GROUPS.length ? 'None' : 'All'}</button>
+    ${on.length ? `<div class="ilb-legend">${on.flatMap(g => g.legend).map(([k, c, n]) => `<span><i class="lg-${k}" style="--c:${c}"></i>${n}</span>`).join('')}</div>` : ''}`;
+}
 function truckIcon(color) {
   const c = document.createElement('canvas'); c.width = 44; c.height = 22; const x = c.getContext('2d');
   x.fillStyle = 'rgba(0,0,0,.25)'; x.fillRect(4, 16, 38, 4);
@@ -759,36 +809,41 @@ function guardRenderQueue() {
 async function setupIndustryLayers() {
   guardRenderQueue();
   if (map) for (const k of ['refinery', 'petrochem']) if (!map.hasImage('zp-' + k)) map.addImage('zp-' + k, campusGround(k), { pixelRatio: 2 });
+  renderLayerBar();
   const j = await loadInfra(); if (!j || !map) return;
   if (map.getSource('ind-pipes')) return;
   const before = map.getLayer('cr-zones-fill') ? 'cr-zones-fill' : undefined;
-  map.addSource('ind-pipes', { type: 'geojson', data: { type: 'FeatureCollection', features: j.pipelines.map(p => ({ type: 'Feature', properties: { k: p.k, n: p.n, op: p.op }, geometry: { type: 'LineString', coordinates: p.c } })) } });
-  map.addSource('ind-water', { type: 'geojson', data: { type: 'FeatureCollection', features: j.waterways.map(w => ({ type: 'Feature', properties: { n: w.n }, geometry: { type: 'LineString', coordinates: w.c } })) } });
-  map.addSource('ind-sites', { type: 'geojson', data: { type: 'FeatureCollection', features: IND.sites.map(s => ({ type: 'Feature', properties: { key: s.key, kind: s.kind, name: s.name, bpd: s.bpd || 0, label: s.kind === 'refinery' ? `${s.name}\n${Math.round(s.bpd / 1000)}k bbl/d` : s.name }, geometry: { type: 'Point', coordinates: s.ll } })) } });
-  map.addSource('ind-routes', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
-  map.addSource('ind-trucks', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+  const FC = features => ({ type: 'FeatureCollection', features });
+  const line = (c, props = {}) => ({ type: 'Feature', properties: props, geometry: { type: 'LineString', coordinates: c } });
+  map.addSource('ind-pipes', { type: 'geojson', data: FC(j.pipelines.map(p => line(p.c, { k: p.k, n: p.n, op: p.op }))) });
+  map.addSource('ind-water', { type: 'geojson', data: FC(j.waterways.map(w => line(w.c, { n: w.n }))) });
+  map.addSource('ind-lanes', { type: 'geojson', data: FC((j.lanes || []).map(l => line(l.c, { t: l.t }))) });
+  map.addSource('ind-rail', { type: 'geojson', data: FC((j.rail || []).map(c => line(c))) });
+  map.addSource('ind-sites', { type: 'geojson', data: FC(IND.sites.map(s => ({ type: 'Feature', properties: { key: s.key, kind: s.kind, name: s.name, size: s.kind === 'refinery' ? Math.sqrt(s.bpd || 0) / 90 : s.kind === 'ethanol' ? Math.sqrt(s.mmgy || 0) / 4 : s.kind === 'elevator' ? Math.min(3, (s.silos || 0) / 12) : s.kind === 'port' ? Math.min(4, Math.sqrt((s.tons || 0) / 1e6)) : 0, label: s.kind === 'refinery' ? `${s.name}\n${Math.round(s.bpd / 1000)}k bbl/d` : s.kind === 'ethanol' && s.mmgy ? `${s.name}\n${s.mmgy}M gal/yr` : s.name }, geometry: { type: 'Point', coordinates: s.ll } }))) });
+  map.addSource('ind-routes', { type: 'geojson', data: FC([]) });
+  map.addSource('ind-trucks', { type: 'geojson', data: FC([]) });
   for (const [k, col] of Object.entries({ own: '#0e7490', lease: '#7b5cd6', '3pl': '#f2b705' })) if (!map.hasImage('ind-truck-' + k)) map.addImage('ind-truck-' + k, truckIcon(col), { pixelRatio: 2 });
-  const vis = S.settings.infraLayer === false ? 'none' : 'visible';
-  map.addLayer({ id: 'ind-water', type: 'line', source: 'ind-water', minzoom: 4, layout: { visibility: vis, 'line-cap': 'round' }, paint: { 'line-color': '#4f8fc0', 'line-width': ['interpolate', ['linear'], ['zoom'], 4, 0.6, 10, 2], 'line-dasharray': [2, 2], 'line-opacity': 0.55 } }, before);
-  map.addLayer({ id: 'ind-pipes-case', type: 'line', source: 'ind-pipes', minzoom: 3.5, layout: { visibility: vis, 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': 'rgba(255,255,255,0.75)', 'line-width': ['interpolate', ['linear'], ['zoom'], 3.5, 1.2, 8, 2.6, 14, 6], 'line-opacity': ['interpolate', ['linear'], ['zoom'], 3.5, 0.35, 9, 0.6, 12, 0.85] } }, before);
-  map.addLayer({ id: 'ind-pipes', type: 'line', source: 'ind-pipes', minzoom: 3.5, layout: { visibility: vis, 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['match', ['get', 'k'], 'crude', PIPE_COL.crude, 'products', PIPE_COL.products, PIPE_COL.hgl], 'line-width': ['interpolate', ['linear'], ['zoom'], 3.5, 0.7, 8, 1.4, 14, 3.4], 'line-opacity': ['interpolate', ['linear'], ['zoom'], 3.5, 0.5, 9, 0.7, 12, 0.92] } }, before);
-  map.addLayer({ id: 'ind-routes', type: 'line', source: 'ind-routes', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'col'], 'line-width': ['interpolate', ['linear'], ['zoom'], 4, 2.2, 10, 4, 15, 6], 'line-opacity': ['get', 'op'], 'line-dasharray': [0.5, 1.6] } });
-  map.addLayer({ id: 'ind-sites', type: 'circle', source: 'ind-sites', layout: { visibility: vis },
-    filter: ['any', ['==', ['get', 'kind'], 'refinery'], ['==', ['get', 'kind'], 'port'], ['>=', ['zoom'], 7]],
-    paint: { 'circle-color': ['match', ['get', 'kind'], 'refinery', SITE_COL.refinery, 'terminal', SITE_COL.terminal, 'elevator', SITE_COL.elevator, SITE_COL.port],
-      'circle-radius': ['interpolate', ['linear'], ['zoom'], 3, ['case', ['==', ['get', 'kind'], 'refinery'], ['+', 2, ['/', ['sqrt', ['get', 'bpd']], 220]], 2], 10, ['case', ['==', ['get', 'kind'], 'refinery'], ['+', 6, ['/', ['sqrt', ['get', 'bpd']], 90]], 5]],
-      'circle-stroke-color': '#fff', 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 3, 1, 10, 2], 'circle-opacity': 0.95 } });
-  map.addLayer({ id: 'ind-sites-label', type: 'symbol', source: 'ind-sites', layout: { visibility: vis, 'text-field': ['get', 'label'], 'text-size': ['interpolate', ['linear'], ['zoom'], 5, 10, 12, 12.5], 'text-offset': [0, 1.1], 'text-anchor': 'top', 'text-optional': true, 'text-max-width': 12, 'text-font': map.getStyle().layers.find(l => l.layout && l.layout['text-font'])?.layout['text-font'] || ['Open Sans Regular'] },
-    filter: ['any', ['all', ['==', ['get', 'kind'], 'refinery'], ['>=', ['zoom'], 5.5]], ['all', ['==', ['get', 'kind'], 'port'], ['>=', ['zoom'], 6.5]], ['>=', ['zoom'], 10.5]],
-    paint: { 'text-color': '#3b2a14', 'text-halo-color': 'rgba(255,255,255,0.92)', 'text-halo-width': 1.6 } });
-  map.addLayer({ id: 'ind-trucks', type: 'symbol', source: 'ind-trucks', layout: { 'icon-image': ['concat', 'ind-truck-', ['get', 'c']], 'icon-size': ['interpolate', ['linear'], ['zoom'], 4, 0.55, 10, 0.9, 15, 1.3], 'icon-rotate': ['get', 'b'], 'icon-rotation-alignment': 'map', 'icon-allow-overlap': true, 'icon-ignore-placement': true } });
+  const Z = (...a) => ['interpolate', ['linear'], ['zoom'], ...a];
+  map.addLayer({ id: 'ind-lanes', type: 'line', source: 'ind-lanes', maxzoom: 9, layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#bae6fd', 'line-width': Z(1, ['*', 0.7, ['get', 't']], 6, ['*', 1.3, ['get', 't']]), 'line-opacity': Z(1, 0.85, 6, 0.75, 9, 0) } }, before);
+  map.addLayer({ id: 'ind-water', type: 'line', source: 'ind-water', minzoom: 4, layout: { 'line-cap': 'round' }, paint: { 'line-color': '#4f8fc0', 'line-width': Z(4, 0.8, 10, 2.2), 'line-dasharray': [2, 2], 'line-opacity': 0.7 } }, before);
+  map.addLayer({ id: 'ind-rail-case', type: 'line', source: 'ind-rail', minzoom: 4, layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': 'rgba(255,255,255,0.8)', 'line-width': Z(4, 1.4, 10, 3.6), 'line-opacity': 0.7 } }, before);
+  map.addLayer({ id: 'ind-rail', type: 'line', source: 'ind-rail', minzoom: 4, layout: { 'line-cap': 'butt', 'line-join': 'round' }, paint: { 'line-color': '#3f4b5e', 'line-width': Z(4, 1, 10, 2.2), 'line-dasharray': [3, 1], 'line-opacity': 0.95 } }, before);
+  map.addLayer({ id: 'ind-pipes-case', type: 'line', source: 'ind-pipes', minzoom: 3.5, layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': 'rgba(255,255,255,0.75)', 'line-width': Z(3.5, 1.2, 8, 2.6, 14, 6), 'line-opacity': Z(3.5, 0.35, 9, 0.6, 12, 0.85) } }, before);
+  map.addLayer({ id: 'ind-pipes', type: 'line', source: 'ind-pipes', minzoom: 3.5, layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['match', ['get', 'k'], 'crude', PIPE_COL.crude, 'products', PIPE_COL.products, PIPE_COL.hgl], 'line-width': Z(3.5, 0.7, 8, 1.4, 14, 3.4), 'line-opacity': Z(3.5, 0.55, 9, 0.75, 12, 0.92) } }, before);
+  map.addLayer({ id: 'ind-routes', type: 'line', source: 'ind-routes', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'col'], 'line-width': Z(4, 2.2, 10, 4, 15, 6), 'line-opacity': ['get', 'op'], 'line-dasharray': [0.5, 1.6] } });
+  map.addLayer({ id: 'ind-sites', type: 'circle', source: 'ind-sites',
+    paint: { 'circle-color': ['match', ['get', 'kind'], 'refinery', SITE_COL.refinery, 'terminal', SITE_COL.terminal, 'elevator', SITE_COL.elevator, 'ethanol', SITE_COL.ethanol, SITE_COL.port],
+      'circle-radius': Z(3, ['+', 2.2, ['get', 'size']], 10, ['+', 5, ['*', 2.2, ['get', 'size']]]),
+      'circle-stroke-color': '#fff', 'circle-stroke-width': Z(3, 1, 10, 2), 'circle-opacity': 0.96 } });
+  map.addLayer({ id: 'ind-sites-label', type: 'symbol', source: 'ind-sites', layout: { 'text-field': ['get', 'label'], 'text-size': Z(5, 10, 12, 12.5), 'text-offset': [0, 1.1], 'text-anchor': 'top', 'text-optional': true, 'text-max-width': 12, 'text-font': map.getStyle().layers.find(l => l.layout && l.layout['text-font'])?.layout['text-font'] || ['Open Sans Regular'] },
+    paint: { 'text-color': ['match', ['get', 'kind'], 'refinery', '#7f1d1d', 'port', '#1e3a8a', 'ethanol', '#14532d', 'elevator', '#6b4f0a', '#4a3410'], 'text-halo-color': 'rgba(255,255,255,0.92)', 'text-halo-width': 1.6 } });
+  map.addLayer({ id: 'ind-trucks', type: 'symbol', source: 'ind-trucks', layout: { 'icon-image': ['concat', 'ind-truck-', ['get', 'c']], 'icon-size': Z(4, 0.55, 10, 0.9, 15, 1.3), 'icon-rotate': ['get', 'b'], 'icon-rotation-alignment': 'map', 'icon-allow-overlap': true, 'icon-ignore-placement': true } });
   for (const id of ['ind-sites']) { map.on('mouseenter', id, () => map.getCanvas().style.cursor = 'pointer'); map.on('mouseleave', id, () => map.getCanvas().style.cursor = ''); }
   IND.layersOn = true;
+  applyIndLayers();
 }
-function setInfraVisible(on) {
-  S.settings.infraLayer = on;
-  for (const id of ['ind-water', 'ind-pipes-case', 'ind-pipes', 'ind-sites', 'ind-sites-label']) if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none');
-}
+// the Settings switch: shows or hides every industry layer and the layer row
+function setInfraVisible(on) { S.settings.infraLayer = on; applyIndLayers(); renderLayerBar(); }
 // routes in use, drawn on the map, and the trucks on them
 const MODE_COL = { road: '#f2b705', rail: '#5c6bc0', pipe: '#6d4c41', water: '#1e88e5' };
 function refreshRoutes(force) {
@@ -998,6 +1053,39 @@ zoneLayout = function (z) {
   .fac-list { margin-top: 4px; }
   .fac-row { display: flex; justify-content: space-between; font-size: 12.5px; padding: 5px 0; border-bottom: 1px solid var(--border); }
   .fac-row:last-child { border-bottom: 0; }
+  .fac-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; vertical-align: 0; box-shadow: 0 0 0 1.5px #fff, 0 0 0 2.5px rgba(0,0,0,.12); }
+  /* the industry layer row, just above the bottom menu */
+  #ind-layer-bar { position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%); z-index: 23; max-width: calc(100vw - 24px);
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 5px; padding: 5px 6px 5px 12px; border-radius: 20px;
+    background: var(--bg-panel, rgba(255,255,255,.92)); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    border: 1px solid var(--border); box-shadow: 0 6px 22px rgba(15,23,42,.12); font-family: var(--font); }
+  .ilb-t { font: 700 11.5px var(--font); color: var(--text-muted); margin-right: 4px; white-space: nowrap; }
+  .ilb-chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px 0 9px; border-radius: 15px; cursor: pointer; white-space: nowrap;
+    border: 1.5px solid var(--border); background: var(--bg-card); color: var(--text); font: 600 12px var(--font); transition: background .15s, border-color .15s, color .15s; }
+  .ilb-chip svg { width: 15px; height: 15px; color: var(--c, var(--text-muted)); flex: none; }
+  .ilb-chip:hover { border-color: var(--c, var(--accent)); }
+  .ilb-chip.on { background: var(--c); border-color: var(--c); color: #fff; }
+  .ilb-chip.on svg { color: #fff; }
+  .ilb-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .ilb-all { padding: 0 12px; color: var(--text-muted); }
+  .ilb-legend { flex-basis: 100%; order: -1; display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 14px; padding: 2px 6px 5px; font: 500 11px var(--font); color: var(--text-muted); }
+  .ilb-legend span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .ilb-legend i { display: inline-block; flex: none; }
+  .ilb-legend .lg-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--c); box-shadow: 0 0 0 1.5px #fff, 0 0 0 2.5px rgba(0,0,0,.12); }
+  .ilb-legend .lg-line { width: 18px; height: 3px; border-radius: 2px; background: var(--c); }
+  .ilb-legend .lg-dash { width: 18px; height: 3px; background: repeating-linear-gradient(90deg, var(--c) 0 5px, transparent 5px 8px); }
+  .ilb-legend .lg-rail { width: 18px; height: 4px; background: repeating-linear-gradient(90deg, var(--c) 0 6px, #fff 6px 8px); border-radius: 1px; }
+  @media (prefers-reduced-motion: reduce) { .ilb-chip { transition: none; } }
+  @media (max-width: 1000px) { #ind-layer-bar { bottom: 90px; } .ilb-t { display: none; } }
+  @media (pointer: coarse) and (max-width: 760px), (pointer: coarse) and (max-height: 520px) {
+    #ind-layer-bar { left: calc(8px + var(--sal, 0px)); right: calc(8px + var(--sar, 0px)); transform: none; max-width: none; bottom: calc(124px + var(--sab, 0px));
+      flex-wrap: nowrap; justify-content: flex-start; overflow-x: auto; scrollbar-width: none; padding: 4px; border-radius: 18px; }
+    #ind-layer-bar::-webkit-scrollbar { display: none; }
+    .ilb-legend { display: none; }
+    .ilb-chip { height: 32px; }
+    #fps-pill { bottom: calc(170px + var(--sab, 0px)) !important; }
+  }
+  @media (pointer: coarse) and (max-height: 520px) and (min-width: 761px) { #ind-layer-bar { left: calc(258px + var(--sal, 0px)); right: calc(150px + var(--sar, 0px)); bottom: calc(60px + var(--sab, 0px)); } }
   `;
   const st = document.createElement('style'); st.textContent = css; document.head.appendChild(st);
 })();
