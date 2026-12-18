@@ -14,6 +14,7 @@
 <script src="https://unpkg.com/pmtiles@3.2.1/dist/pmtiles.js"></script>
 <script src="econ.js"></script>
 <script src="property.js"></script>
+<script src="industry.js"></script>
 <style>
   :root {
     --bg-app: #04060a;
@@ -1354,7 +1355,7 @@ function createDefaultState() {
       gi:'Ultra', bounceLight:true, softShadows:'High', reflections:'High', clouds:true, cloudQuality:'High',
       taa:true, sharpening:'Medium', toneCurve:'Filmic', eyeAdaptation:true, colourStyle:'Natural',
       pedCrowds:'Normal', carTraffic:'Normal', ambientFigures:true, chimneySmoke:true, trees:true, detailDist:1,
-      ownershipOverlay:'Soft tint', language:'English', speechBubbles:true, contentMarkers:true, propertyPins:true, ownerPins:true, hoverInfo:false,
+      ownershipOverlay:'Soft tint', language:'English', speechBubbles:true, contentMarkers:true, propertyPins:true, ownerPins:true, hoverInfo:false, infraLayer:true,
       volume:20, soundOn:true, fxVol:100, ambienceVol:100, notifyDevice:false, telemetry:true, analytics:true,
       panSpeed:1, perfOverlay:false, traffic3d:true
     },
@@ -2450,6 +2451,7 @@ async function initRealWorldMap() {
 
     // Add Three.js 3D WebGL Street Layer (textured buildings, landmarks, sun shadows, 3D cars, Pizza Cart, crates)
     setupZoneLayers(); // industrial zones: ground patterns, outlines and the drag-a-box draft
+    setupIndustryLayers(); // real pipelines, refineries, terminals, elevators and ports; shipping routes and trucks
     applyWorldLook(true);
     setupThreeWorldLayer();
     map.addLayer(threeLayer);
@@ -5721,6 +5723,7 @@ function animLoop(now) {
   stepSimulation(realDt);
   cityStreamTick();
   updatePropertyPins(now); // labels on what you own (and, close up, who owns the rest)
+  industryFrame(now); // shipping routes and the trucks on them
 
   const z = map ? map.getZoom() : 1.7;
   // Gentle slow idle globe spin when zoomed all the way out to space
@@ -6745,6 +6748,7 @@ function hitTestLandmarkScreen(sx, sy) {
 function handleMapClick(e) {
   const { lng, lat } = e.lngLat;
   if (S.ui.zoning || (window._zoneJustDrew && Date.now() - window._zoneJustDrew < 400)) return; // dragging out a zone
+  if (industryClickAt(e)) return; // a real refinery, terminal, elevator or port
 
   // Globe / Region click -> zoom down cleanly
   if (map.getZoom() < 13.2) {
@@ -7591,6 +7595,7 @@ function EP() {
 }
 function econBoot() {
   const isNew = !S.econ;
+  industryBoot(); // real units, the oil & gas chain, storage and shipping (industry.js)
   S.econ = ECON.init(S.econ, { goods: GOODS, recipes: RECIPES, companies: S.companies, playerMoney: S.player.money, seed: (Date.now() & 0xfffff) + 7 });
   if (isNew) S.econ.hour = (S.sim.gameHour || 0) % 24;
   S.companies = S.econ.co;            // the listed companies now live in the economy (saved once, linked on load)
@@ -8964,6 +8969,7 @@ function setSetting(key, val, rebuild = false) {
     }[val];
     if (pMap) Object.assign(S.settings, pMap);
   }
+  if (key === 'infraLayer' && typeof setInfraVisible === 'function' && map) setInfraVisible(val);
   applyGraphicsAndVisualSettings(rebuild);
   if (S.ui.activeModal === 'settings') renderModalContent('settings');
 }
@@ -9168,6 +9174,7 @@ function renderSettingsModalContent(bodyEl) {
       ${row('Ownership overlay', seg('ownershipOverlay', [['Off'],['Soft tint'],['Flat color'],['Top wash']]), 'live')}
       ${row('Language', seg('language', [['English'],['Español'],['Deutsch'],['Français']]))}
       ${row('Worker speech bubbles', seg('speechBubbles', [[true,'On'],[false,'Off']]), 'live')}
+      ${row('Pipelines, refineries and terminals', seg('infraLayer', [[true,'Show'],[false,'Hide']]), 'live')}
       ${row('Info popup when hovering', seg('hoverInfo', [[false,'Off (click for info)'],[true,'On']]), 'live')}
       ${row('Labels on your property', seg('propertyPins', [[true,'On'],[false,'Off']]), 'live')}
       ${row('Owner labels on other buildings', seg('ownerPins', [[true,'On'],[false,'Off']]), 'live')}

@@ -760,6 +760,8 @@ function buildDraftZone() {
   toast(`Building a ${ZONE_TYPES[z.type].name.toLowerCase()} on ${fmtAcres(z.area)}: ready in about ${buildHours(z, st).toFixed(0)} game hours`, 'green');
   openZonePanel(z.id); refreshAllUI();
 }
+// stat cells are narrow: $628k rather than $628,213
+function fmtCompact(n) { const a = Math.abs(n); return a >= 1e5 && a < 1e6 ? (n < 0 ? '-' : '') + '$' + Math.round(a / 1e3) + 'k' : fmtShort(n); }
 function zonesChanged() { PROPS.dirty = true; PIN.dirty = true; syncZonesGeoJSON(); }
 
 /* ---------- 9. zone window: upgrade tree, products, toggles ---------- */
@@ -784,19 +786,18 @@ function openZonePanel(id) {
     <div class="deed-head"><div><h3 class="deed-title">${T.name}: ${st.n}</h3><div class="deed-sub">${fmtAcres(z.area)} · ${est ? est.name : 'your land'}${building ? ` · under construction, ${Math.ceil(z.readyAt - absHour())} game hours left` : z.paused ? ' · paused' : ''}</div></div>
       <button class="ib" onclick="closeLeftPanel()" aria-label="Close">${ico('x')}</button></div>
     <div class="deed-stats" style="margin-top:8px;">
-      <div><b>${fmtShort(e.rev)}</b><span>Sales a day</span></div>
-      <div><b>${fmtShort(e.costs + e.inputs)}</b><span>Costs a day</span></div>
-      <div><b style="color:${e.rev - e.costs - e.inputs >= 0 ? 'var(--green)' : 'var(--red)'}">${fmtShort(e.rev - e.costs - e.inputs)}</b><span>Profit a day</span></div>
+      <div><b>${fmtCompact(e.rev)}</b><span>Sales a day</span></div>
+      <div><b>${fmtCompact(e.costs + e.inputs)}</b><span>Costs a day</span></div>
+      <div><b style="color:${e.rev - e.costs - e.inputs >= 0 ? 'var(--green)' : 'var(--red)'}">${fmtCompact(e.rev - e.costs - e.inputs)}</b><span>Profit a day</span></div>
       <div><b>${e.staff.toFixed(1)}</b><span>Staff</span></div>
     </div>
     <div style="margin-top:10px;">${productPicker(z, 'zone')}</div>
-    <div style="font-size:12px;color:var(--text-muted);margin-top:6px;">${Object.entries(e.rates.out).map(([g, q]) => `${goodName(g)} ${(q * 24).toFixed(q * 24 < 10 ? 1 : 0)} a day`).join(' · ')}${e.rates.kwhSold ? `${(e.rates.kwhSold * 24 / 1000).toFixed(1)} MWh a day to the grid` : ''}${isProc ? ` · uses ${Object.entries(e.rates.inp).map(([g, q]) => `${goodName(g)} ${(q * 24).toFixed(1)}`).join(', ')}` : ''}${z.type === 'farm' && !z.branch ? ` · climate ${Math.round(z.clim * 100)}%` : ''}</div>
+    <div style="font-size:12px;color:var(--text-muted);margin-top:6px;">${Object.entries(e.rates.out).map(([g, q]) => `${goodName(g)} ${typeof fmtQty === 'function' ? fmtQty(g, q * 24) : (q * 24).toFixed(q * 24 < 10 ? 1 : 0)} a day`).join(' · ')}${e.rates.kwhSold ? `${(e.rates.kwhSold * 24 / 1000).toFixed(1)} MWh a day to the grid` : ''}${isProc ? ` · uses ${Object.entries(e.rates.inp).map(([g, q]) => `${goodName(g)} ${typeof fmtQty === 'function' ? fmtQty(g, q * 24) : (q * 24).toFixed(1)}`).join(', ')}` : ''}${z.type === 'farm' && !z.branch ? ` · climate ${Math.round(z.clim * 100)}%` : ''}</div>
     ${rv ? `<div class="rbar" style="margin-top:8px;"><span>Deposit left</span><i style="--w:${Math.round(100 * rv.left / Math.max(1, rv.total))}%;--c:${T.color}"></i><span>${Math.round(100 * rv.left / Math.max(1, rv.total))}%</span></div>` : ''}
     ${e.rates.note ? `<p class="deed-hint" style="color:var(--amber)">${e.rates.note}</p>` : ''}
     <div class="ztree">${steps}${branches}</div>
-    <div class="ztoggle"><span>Sell output automatically</span><input type="checkbox" ${z.autoSell ? 'checked' : ''} onchange="zoneToggle('${z.id}','autoSell',this.checked)"></div>
     ${isProc ? `<div class="ztoggle"><span>Buy missing inputs automatically</span><input type="checkbox" ${z.autoBuy ? 'checked' : ''} onchange="zoneToggle('${z.id}','autoBuy',this.checked)"></div>` : ''}
-    ${stock.length ? `<div style="font-size:11.5px;color:var(--text-muted);margin-top:8px;">In storage: ${stock.map(([g, q]) => `${goodName(g)} ${q.toFixed(1)}`).join(', ')}</div>` : ''}
+    ${typeof indPanelHTML === 'function' ? indPanelHTML(z) : ''}
     <div class="deed-acts" style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;">
       <button class="btn btn-sm" onclick="zoneToggle('${z.id}','paused',${!z.paused})">${z.paused ? 'Resume' : 'Pause'}</button>
       <button class="btn btn-sm" onclick="openPlotPanel('${z.plotIds[0]}')">Back to the land</button>
@@ -1113,9 +1114,10 @@ function zonePropsFrame(z) {
   for (const A of PROPS.anim) {
     A.arr.forEach(([x, zz, r, s, ph], i) => {
       q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), r);
-      if (A.kind === 'rock') e.set(0, 0, Math.sin(t * 1.6 + ph) * 0.32); else e.set(0, 0, t * 1.2 + ph);
+      const fl = A.kind === 'flicker' ? 0.75 + 0.35 * Math.abs(Math.sin(t * 7.3 + ph) * Math.sin(t * 3.1 + ph * 2)) : 1;
+      if (A.kind === 'rock') e.set(0, 0, Math.sin(t * 1.6 + ph) * 0.32); else if (A.kind === 'flicker') e.set(0, t * 2 + ph, 0); else e.set(0, 0, t * 1.2 + ph);
       q2.setFromEuler(e); q.multiply(q2);
-      tmp.compose(new THREE.Vector3(x, A.pivotY * s, zz), q, new THREE.Vector3(s, s, s));
+      tmp.compose(new THREE.Vector3(x, A.pivotY * s, zz), q, A.kind === 'flicker' ? new THREE.Vector3(s * (2 - fl) * 0.9, s * fl * 1.2, s * (2 - fl) * 0.9) : new THREE.Vector3(s, s, s));
       A.im.setMatrixAt(i, tmp);
     });
     A.im.instanceMatrix.needsUpdate = true;
