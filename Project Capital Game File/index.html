@@ -2,7 +2,7 @@
 <html lang="en" data-theme="atlas">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
 <title>PROJECT CAPITAL — OpenStreetMap 3D World Simulator</title>
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -664,6 +664,113 @@
   ::-webkit-scrollbar { width: 7px; height: 7px; }
   ::-webkit-scrollbar-track { background: transparent; }
   ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.16); border-radius: 99px; }
+  /* ---------- PHONES & TOUCH ONLY. Every rule below needs a touch screen (pointer: coarse), so a PC
+     with a mouse never matches any of it, however narrow its window. ---------- */
+  @media (pointer: coarse) {
+    html, body { touch-action: manipulation; -webkit-text-size-adjust: 100%; overscroll-behavior: none; }
+    /* iPhone zooms the whole page into any text box under 16px; this stops that */
+    input, select, textarea, .input, #search-places { font-size: 16px !important; }
+    /* a tap leaves :hover stuck on touch screens, so the rail's hover labels stay off */
+    #right-menu [data-tip]:hover::after { display: none; }
+    * { -webkit-tap-highlight-color: transparent; }
+  }
+  @media (pointer: coarse) and (max-width: 760px), (pointer: coarse) and (max-height: 520px) {
+    :root {
+      --sat: env(safe-area-inset-top, 0px); --sab: env(safe-area-inset-bottom, 0px);
+      --sal: env(safe-area-inset-left, 0px); --sar: env(safe-area-inset-right, 0px);
+    }
+    /* top row: where you are on the left, money on the right */
+    #top-bar { top: calc(8px + var(--sat)); left: calc(8px + var(--sal)); right: calc(8px + var(--sar)); height: 44px; gap: 8px; }
+    .isl { height: 44px; border-radius: 22px; }
+    .isl-where { padding: 0 12px 0 5px; gap: 6px; flex-shrink: 1; min-width: 0; }
+    .brand-mark { width: 32px; height: 32px; font-size: 11.5px; }
+    .crumb { font-size: 13px; max-width: 34vw; }
+    .isl-acct { padding: 0 3px 0 12px; }
+    .cash { margin-right: 2px; }
+    .money-val { font-size: 16px; }
+    .rate-val { font-size: 11px; }
+    .ib { width: 34px; height: 34px; }
+    /* search gets its own full-width row under it */
+    .top-center { position: fixed; top: calc(60px + var(--sat)); left: calc(8px + var(--sal)); right: calc(8px + var(--sar)); width: auto; transform: none; }
+    #search-places-wrap { height: 42px; border-radius: 21px; padding: 0 14px; }
+    #search-results { max-height: 50dvh; }
+    #zoom-hint-pill { top: calc(110px + var(--sat)); max-width: calc(100vw - 80px); font-size: 11px; padding: 4px 10px; }
+    #toast-stack { top: calc(110px + var(--sat)); width: calc(100vw - 24px); align-items: center; }
+    #building-topbar { top: calc(110px + var(--sat)); max-width: calc(100vw - 16px); overflow-x: auto; }
+    /* map tools: a smaller rail on the right, under the search row */
+    #right-menu { right: calc(8px + var(--sar)); top: calc(142px + var(--sat)); transform: none; padding: 4px; gap: 1px; border-radius: 22px; }
+    .menu-item { width: 36px; height: 36px; }
+    .menu-item svg.i { width: 18px; height: 18px; }
+    .rail-sep { margin: 2px 6px; }
+    #room-left-rail { top: calc(142px + var(--sat)); left: calc(8px + var(--sal)); width: 62px; padding: 6px 4px; }
+    .rail-btn { width: 52px; font-size: 9px; }
+    /* bottom: the dock spans the screen; time and markets sit just above it */
+    #bottom-dock {
+      left: calc(8px + var(--sal)); right: calc(8px + var(--sar)); bottom: calc(14px + var(--sab));
+      transform: none; justify-content: space-between; gap: 0; padding: 4px 6px; border-radius: 22px;
+    }
+    .dock-btn { flex: 1; width: auto; min-width: 0; padding: 8px 0; }
+    .dock-btn span { display: none; }
+    #capsule-avatar { width: 44px; height: 44px; margin: 0 4px; }
+    #capsule-avatar svg { width: 22px; height: 22px; }
+    #time-island { left: calc(8px + var(--sal)); bottom: calc(76px + var(--sab)); height: 42px; padding: 0 4px; border-radius: 21px; }
+    .clock { padding: 0 6px; font-size: 13px; }
+    .sim-speed-btn { min-width: 34px; height: 32px; padding: 0 7px; font-size: 12px; }
+    #markets-chip { right: calc(8px + var(--sar)); bottom: calc(76px + var(--sab)); height: 42px; padding: 0 12px; gap: 6px; border-radius: 21px; }
+    #ticker-bar { left: calc(8px + var(--sal)); right: calc(8px + var(--sar)); width: auto; bottom: calc(126px + var(--sab)); max-height: 50dvh; }
+    #fps-pill { left: calc(8px + var(--sal)); bottom: calc(126px + var(--sab)); }
+    #osm-attrib { bottom: calc(1px + var(--sab)); right: calc(10px + var(--sar)); max-width: calc(100vw - 20px); font-size: 8.5px; }
+    #unhide-banner, #bottom-controls-bar { bottom: calc(14px + var(--sab)); }
+    #bottom-controls-bar { display: none !important; } /* keyboard shortcuts mean nothing on a phone */
+    #region-legend-pill { right: calc(8px + var(--sar)); bottom: calc(126px + var(--sab)); width: min(240px, calc(100vw - 16px)); }
+    #perf-overlay-card { left: calc(8px + var(--sal)); bottom: calc(156px + var(--sab)); width: min(250px, calc(100vw - 16px)); }
+    /* deeds, tool panels and layers open as a sheet along the bottom, over the dock */
+    #left-tool-panel, #left-tool-panel.with-rail, #side-tool-panel, #layers-drawer {
+      left: calc(8px + var(--sal)) !important; right: calc(8px + var(--sar)) !important; top: auto !important;
+      bottom: calc(8px + var(--sab)) !important; width: auto !important; max-height: 58dvh; transform: none !important;
+      z-index: 32; border-radius: 22px; overscroll-behavior: contain;
+    }
+    #left-tool-panel { padding: 16px; }
+    #panel-ring, #panel-lead { display: none !important; }
+    .deed-price { font-size: 26px; margin-top: 10px; }
+    .deed-stats b { font-size: 14px; }
+    /* windows fill the screen */
+    #modal-backdrop { padding: 0; }
+    #modal-window { width: 100vw; height: 100dvh; border-radius: 0; padding-top: var(--sat); padding-bottom: var(--sab); }
+    .modal-body { padding: 12px; overscroll-behavior: contain; }
+    .inv-grid { grid-template-columns: repeat(auto-fill, 54px); }
+    /* window contents: stack side-by-side columns and let rows wrap instead of running off the screen */
+    .modal-body .grid-2 { grid-template-columns: minmax(0, 1fr) !important; }
+    .modal-body .grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+    .modal-body .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .modal-body .grid-2 > *, .modal-body .grid-3 > *, .modal-body .grid-4 > * { min-width: 0; }
+    .modal-body div[style*="display:flex"], .modal-body div[style*="display: flex"] { flex-wrap: wrap; }
+    .modal-body .input, .modal-body input { min-width: 0; max-width: 100%; }
+    .modal-body table { display: block; max-width: 100%; overflow-x: auto; }
+    #quest-tree-wrap { height: 340px; }
+  }
+  /* phone held sideways: little height, plenty of width, so search goes back into the top row */
+  @media (pointer: coarse) and (max-height: 520px) and (min-width: 761px) {
+    .top-center { position: absolute; top: 0; left: 50%; right: auto; transform: translateX(-50%); width: clamp(160px, calc(100vw - 560px), 320px); }
+    #zoom-hint-pill, #toast-stack, #building-topbar { top: calc(58px + var(--sat)); }
+    #right-menu { top: calc(58px + var(--sat)); }
+    .menu-item { width: 31px; height: 31px; }
+    #room-left-rail { top: calc(58px + var(--sat)); }
+    /* bottom row: time on the left, the dock in the middle, markets just left of the tool rail */
+    #bottom-dock { left: calc(258px + var(--sal)); right: calc(150px + var(--sar)); bottom: calc(8px + var(--sab)); padding: 3px 4px; }
+    #bottom-dock .dock-btn { padding: 6px 0; }
+    #capsule-avatar { width: 38px; height: 38px; }
+    #time-island, #markets-chip { bottom: calc(10px + var(--sab)); }
+    #time-island { width: 242px; }
+    #markets-chip { right: calc(52px + var(--sar)); }
+    #ticker-bar, #fps-pill, #region-legend-pill { bottom: calc(60px + var(--sab)); }
+    #ticker-bar { left: auto; width: 330px; }
+    #osm-attrib { display: none; }
+    #left-tool-panel, #left-tool-panel.with-rail, #side-tool-panel, #layers-drawer {
+      right: auto !important; width: 380px !important; top: calc(58px + var(--sat)) !important; max-height: none;
+    }
+  }
+
 </style>
 </head>
 <body>
@@ -6831,6 +6938,14 @@ function updateMapHoverTooltip(e) {
    ============================================================================ */
 const intCanvas = document.getElementById('interior-canvas');
 let intScene = null, intCamera = null, intRenderer = null, intRaycaster = new THREE.Raycaster();
+// phones and tablets (a touch screen with no mouse); PC behaviour never depends on this being true
+var IS_TOUCH = matchMedia('(pointer: coarse)').matches;
+if (IS_TOUCH) {
+  // iPhone Safari ignores the "no zoom" viewport setting, so a pinch on the buttons or a double tap zooms the
+  // whole page instead of the map. These iOS-only gesture events stop that; the map's own pinch is unaffected.
+  ['gesturestart', 'gesturechange', 'gestureend'].forEach(t => document.addEventListener(t, e => e.preventDefault(), { passive: false }));
+  // (double-tap page zoom is already off through touch-action: manipulation in the touch-only CSS)
+}
 let intOrbit = { yaw: -0.55, pitch: 0.85, dist: 34, tx: 0, tz: 0, dragging: false, lx:0, ly:0, moved:0 };
 let intRoomMeshes = [], intGhostMesh = null, intActiveRoom = null, intAnimatedGears = [];
 
@@ -6881,6 +6996,40 @@ function initInterior3D() {
     if (moved < 6 && e.button === 0 && intCanvas.classList.contains('open')) handleInteriorClick(e.clientX, e.clientY);
   });
   intCanvas.addEventListener('contextmenu', e => { e.preventDefault(); if (S.ui.placingGoodId) cancelPlacement(); });
+  // touch: one finger turns the view, two fingers pinch to zoom and drag to pan, a tap clicks
+  const tc = { pts: null, moved: 0, dist: 0, mx: 0, my: 0, start: null };
+  const tMid = t => ({ x: (t[0].clientX + t[1].clientX) / 2, y: (t[0].clientY + t[1].clientY) / 2, d: Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY) });
+  intCanvas.addEventListener('touchstart', e => {
+    e.preventDefault();
+    const t = e.touches;
+    if (t.length === 1) { tc.pts = 1; tc.moved = 0; tc.mx = t[0].clientX; tc.my = t[0].clientY; tc.start = { x: tc.mx, y: tc.my }; updateInteriorHover(tc.mx, tc.my); }
+    else if (t.length >= 2) { const m = tMid(t); tc.pts = 2; tc.moved = 99; tc.mx = m.x; tc.my = m.y; tc.dist = m.d; }
+  }, { passive: false });
+  intCanvas.addEventListener('touchmove', e => {
+    e.preventDefault();
+    const t = e.touches;
+    if (t.length === 1 && tc.pts === 1) {
+      const dx = t[0].clientX - tc.mx, dy = t[0].clientY - tc.my;
+      tc.moved += Math.hypot(dx, dy); tc.mx = t[0].clientX; tc.my = t[0].clientY;
+      if (S.ui.placingGoodId) { updateInteriorHover(tc.mx, tc.my); return; } // placing: the finger moves the item
+      intOrbit.yaw -= dx * 0.009;
+      intOrbit.pitch = Math.max(0.35, Math.min(1.42, intOrbit.pitch - dy * 0.009));
+    } else if (t.length >= 2) {
+      const m = tMid(t);
+      if (tc.pts !== 2) { tc.pts = 2; tc.moved = 99; tc.mx = m.x; tc.my = m.y; tc.dist = m.d; return; }
+      if (tc.dist > 0) intOrbit.dist = Math.max(12, Math.min(70, intOrbit.dist * tc.dist / Math.max(1, m.d)));
+      intOrbit.tx -= (m.x - tc.mx) * 0.04; intOrbit.tz -= (m.y - tc.my) * 0.04;
+      tc.mx = m.x; tc.my = m.y; tc.dist = m.d;
+    }
+  }, { passive: false });
+  intCanvas.addEventListener('touchend', e => {
+    e.preventDefault();
+    if (e.touches.length === 0) {
+      if (tc.pts === 1 && tc.moved < 10 && tc.start) handleInteriorClick(tc.start.x, tc.start.y);
+      else if (tc.pts === 1 && S.ui.placingGoodId && tc.start) handleInteriorClick(tc.mx, tc.my); // drop where the finger lifted
+      tc.pts = null;
+    }
+  }, { passive: false });
   intCanvas.addEventListener('wheel', e => {
     e.preventDefault();
     intOrbit.dist = Math.max(12, Math.min(70, intOrbit.dist + e.deltaY * 0.03));
@@ -7646,7 +7795,9 @@ function updateZoomChrome() {
       'Zoom in closer to walk the streets in 3D',
       'Click any building or lot to see who owns it'
     ];
-    document.getElementById('zoom-hint-text').textContent = msgs[stage];
+    let msg = msgs[stage];
+    if (IS_TOUCH) msg = msg.replace('Scroll to zoom in', 'Pinch to zoom in').replace('Click any', 'Tap any');
+    document.getElementById('zoom-hint-text').textContent = msg;
   }
 }
 
