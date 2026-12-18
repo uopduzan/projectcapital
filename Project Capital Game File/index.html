@@ -13,6 +13,7 @@
 <script src="https://unpkg.com/polygon-clipping@0.15.7/dist/polygon-clipping.umd.js"></script>
 <script src="https://unpkg.com/pmtiles@3.2.1/dist/pmtiles.js"></script>
 <script src="econ.js"></script>
+<script src="property.js"></script>
 <style>
   :root {
     --bg-app: #04060a;
@@ -1353,7 +1354,7 @@ function createDefaultState() {
       gi:'Ultra', bounceLight:true, softShadows:'High', reflections:'High', clouds:true, cloudQuality:'High',
       taa:true, sharpening:'Medium', toneCurve:'Filmic', eyeAdaptation:true, colourStyle:'Natural',
       pedCrowds:'Normal', carTraffic:'Normal', ambientFigures:true, chimneySmoke:true, trees:true, detailDist:1,
-      ownershipOverlay:'Soft tint', language:'English', speechBubbles:true, contentMarkers:true,
+      ownershipOverlay:'Soft tint', language:'English', speechBubbles:true, contentMarkers:true, propertyPins:true, ownerPins:true,
       volume:20, soundOn:true, fxVol:100, ambienceVol:100, notifyDevice:false, telemetry:true, analytics:true,
       panSpeed:1, perfOverlay:false, traffic3d:true
     },
@@ -1398,7 +1399,7 @@ function loadState() {
 function saveState(silent = true) {
   try {
     // the listed companies are saved once, inside the economy; building business figures are a cache
-    localStorage.setItem('capitalrift_osm_v4', JSON.stringify(S, (k, v) => (k === '_biz' || (k === 'companies' && S.econ && v === S.econ.co)) ? undefined : v));
+    localStorage.setItem('capitalrift_osm_v4', JSON.stringify(S, (k, v) => (k === '_biz' || k === '_bb' || (k === 'companies' && S.econ && v === S.econ.co)) ? undefined : v));
     if (!silent) toast('World state saved locally', 'green');
   } catch (e) {}
 }
@@ -2448,6 +2449,7 @@ async function initRealWorldMap() {
     });
 
     // Add Three.js 3D WebGL Street Layer (textured buildings, landmarks, sun shadows, 3D cars, Pizza Cart, crates)
+    setupZoneLayers(); // industrial zones: ground patterns, outlines and the drag-a-box draft
     applyWorldLook(true);
     setupThreeWorldLayer();
     map.addLayer(threeLayer);
@@ -2917,6 +2919,7 @@ function setupThreeWorldLayer() {
       if (industrialGroup) industrialGroup.visible = false;
 
       if (isStreet) updateDynamic3DEntities();
+      zonePropsFrame(map.getZoom()); // barns, pumpjacks, mines, factories... on your zones
 
       if (window._threeSun) {
         const sunL = window._threeSun;
@@ -5717,6 +5720,7 @@ function animLoop(now) {
 
   stepSimulation(realDt);
   cityStreamTick();
+  updatePropertyPins(now); // labels on what you own (and, close up, who owns the rest)
 
   const z = map ? map.getZoom() : 1.7;
   // Gentle slow idle globe spin when zoomed all the way out to space
@@ -5756,25 +5760,13 @@ function animLoop(now) {
   if (map && !S.ui.insideBuildingId) {
     const mapCenter = map.getCenter();
     const nearCam = (lng, lat) => z < 11.5 || haversineMeters([mapCenter.lng, mapCenter.lat], [lng, lat]) < 1500;
-    const cart = S.holdings.find(h => h.kind === 'cart');
-    if (cart && nearCam(cart.lng, cart.lat)) {
-      const pt = map.project([cart.lng, cart.lat]);
-      drawMapBadge(pt.x, pt.y - 26, cart.staff > 0 ? `🛒 ${cart.name} · +$${cart.incomePerMin}/m` : `🛒 ${cart.name} (Idle)`, '#1e3a8a');
-    }
+    const cart = S.holdings.find(h => h.kind === 'cart'); // its label is now a map pin (property.js)
     if (z >= 14.5) {
       if (S.layers.packages) {
         for (const d of S.deliveries) {
           if (!nearCam(d.lng, d.lat)) continue;
           const pt = map.project([d.lng, d.lat]);
           drawMapBadge(pt.x, pt.y - 28, `📦 PACKAGE · ${d.qty}x ${goodById(d.goodId).name}`, '#92400e');
-        }
-      }
-      if (S.layers.plots) {
-        for (const p of S.plots) {
-          if (p.owner !== S.player.name && p.id !== window._activePlotId) continue;
-          if (!nearCam(p.lng, p.lat)) continue;
-          const pt = map.project([p.lng, p.lat]);
-          drawMapBadge(pt.x, pt.y, p.owner === S.player.name ? `${p.name} (Yours)` : `${p.name} · ${fmtShort(p.price)}`, p.owner === S.player.name ? '#92400e' : 'rgba(18,20,26,0.86)');
         }
       }
       // Ambient Pizza Cart customer speech bubbles + +$ sale popups (matches CapitalRift A28 + Settings toggle!)
@@ -6600,7 +6592,8 @@ function syncPlotsGeoJSON() {
   const lotFeatures = S.buildings.filter(b => b.owner === S.player.name && b.lotRing).map(b => ({
     type: 'Feature', properties: { id: b.id, owned: true }, geometry: { type: 'Polygon', coordinates: [b.lotRing] }
   }));
-  const features = S.plots.filter(p => p.owner === S.player.name || p.id === window._activePlotId).map(p => {
+  PIN.dirty = true;
+  const features = S.plots.filter(p => p.owner !== S.player.name && p.id === window._activePlotId).map(p => {
     let ring = p.ring;
     if (!ring) {
       const dLat = (p.radiusM || 20) / 111132.92;
@@ -6613,7 +6606,7 @@ function syncPlotsGeoJSON() {
       geometry: { type: 'Polygon', coordinates: [ring] }
     };
   });
-  map.getSource('cr-owned-plots').setData({ type:'FeatureCollection', features: features.concat(lotFeatures) });
+  map.getSource('cr-owned-plots').setData({ type:'FeatureCollection', features: features.concat(estateOutlineFeatures(), lotFeatures) });
 }
 
 function promoteRoadParcelToPlot(rp) {
@@ -6751,12 +6744,15 @@ function hitTestLandmarkScreen(sx, sy) {
 
 function handleMapClick(e) {
   const { lng, lat } = e.lngLat;
+  if (S.ui.zoning || (window._zoneJustDrew && Date.now() - window._zoneJustDrew < 400)) return; // dragging out a zone
 
   // Globe / Region click -> zoom down cleanly
   if (map.getZoom() < 13.2) {
     map.flyTo({ center: [lng, lat], zoom: map.getZoom() < 5 ? 11.5 : 16.3, pitch: map.getZoom() < 5 ? 0 : 45, duration: 1100 });
     return;
   }
+
+  if (zoneClickAt(e)) return; // a click on one of your zones opens it
 
   // 1. Check delivery crates
   for (let i = 0; i < S.deliveries.length; i++) {
@@ -6860,7 +6856,7 @@ function updateMapHoverTooltip(e) {
   const clearHover = () => {
     if (map && map.getSource('cr-hover-plot')) map.getSource('cr-hover-plot').setData({ type:'FeatureCollection', features:[] });
   };
-  if (map.getZoom() < 13.2) { tip.style.display = 'none'; clearHover(); return; }
+  if (map.getZoom() < 13.2 || S.ui.zoning) { tip.style.display = 'none'; clearHover(); return; }
 
   const screenLmHover = hitTestLandmarkScreen(e.point.x, e.point.y);
   const lmHover = screenLmHover || WORLD_LANDMARKS.find(lm => haversineMeters([e.lngLat.lng, e.lngLat.lat], [lm.lng, lm.lat]) < lm.suppressR);
@@ -7435,6 +7431,8 @@ function runEconomyTick(minFraction) {
           }
         }
       }
+      landRev += runZonesFor(h, minFraction);
+      for (const z of S.zones || []) if (z.holdingId === h.id) totalAssetVal += (z.invested || 0) * 0.5;
       h.incomePerMin = +landRev.toFixed(2);
       totalNetPerMin += landRev;
       if (h.stock) for (const [gid, q] of Object.entries(h.stock)) totalAssetVal += q * (S.market[gid]?.ask || 0);
@@ -7554,6 +7552,12 @@ function computeProductionRates() {
         if (r) for (const [outId, rate] of Object.entries(r.out || {})) ensure(outId).made += rate;
       }
     }
+    if (h.kind === 'land' && !h.paused) for (const z of S.zones || []) {
+      if (z.holdingId !== h.id || z.paused) continue;
+      const r = zoneRates(z);
+      for (const [g, q] of Object.entries(r.out)) ensure(g).made += q;
+      for (const [g, q] of Object.entries(r.inp)) ensure(g).used += q;
+    }
   }
   const rows = Object.values(byGood).map(r => {
     const pct = r.used > 0 ? ((stockSummary()[r.goodId] || 0) > 0 ? 100 : 0) : 100;
@@ -7594,6 +7598,7 @@ function econBoot() {
   for (const g of GOODS) if (!S.market[g.id]) S.market[g.id] = { ask: g.ask, bid: g.bid, vol24: g.vol, history: [] };
   for (const pc of S.playerCompanies) { pc.shares = pc.shares || 1e6; pc.prevClose = pc.prevClose || pc.price; }
   syncMarketPrices(false);
+  propertyBoot();
 }
 // the Exchange shows prices where you are: world price plus shipping from the nearest producer
 function syncMarketPrices(pushHistory) {
@@ -7648,6 +7653,7 @@ function playerCostsHour() {
     if (h.kind === 'building') { const b = S.buildings.find(x => x.id === h.buildingId); if (b) c.tax += (b.appraised || 0) * 0.0001 / 24; }
     if (h.kind === 'land') { const p = S.plots.find(x => x.id === h.plotId); if (p) c.tax += (p.price || 0) * 0.0001 / 24; }
   }
+  const zc = zonesCostsHour(); c.wages += zc.wages; c.upkeep += zc.upkeep; c.power += zc.power;
   const total = c.wages + c.upkeep + c.power + c.tax;
   econPay(-c.wages, 'wages'); econPay(-c.upkeep, 'upkeep'); econPay(-c.power, 'power'); econPay(-c.tax, 'tax');
   const ep = EP(); ep.costHour = total; ep.costs = c; ep.week.costs += total;
@@ -8435,19 +8441,7 @@ function openPlotPanel(plotId) {
       <div title="Solar array potential here, from latitude and sunshine">Solar $${solarMin}/min</div>
       <div title="Geothermal heat under the ground">${geoTier}</div>
     </div>
-    ${isYours ? `
-      <div class="deed-build">
-        <button class="btn btn-sm btn-green" onclick="placeOnPlot('${p.id}','greenhouse')">🌱 Build Farm Greenhouse (${fmtShort(S.market.greenhouse.ask)})</button>
-        <button class="btn btn-sm btn-primary" onclick="placeOnPlot('${p.id}','ore_extractor')">⛏️ Build Ore Extractor (${fmtShort(S.market.ore_extractor.ask)})</button>
-        <button class="btn btn-sm btn-primary" onclick="placeOnPlot('${p.id}','pumpjack')">🛢️ Build Pumpjack (${fmtShort(S.market.pumpjack.ask)})</button>
-        <button class="btn btn-sm btn-primary" onclick="placeOnPlot('${p.id}','refinery_unit')">🏭 Build Refinery Unit (${fmtShort(S.market.refinery_unit.ask)})</button>
-        <button class="btn btn-sm btn-primary" onclick="placeOnPlot('${p.id}','chemical_plant')">⚗️ Build Chemical Plant (${fmtShort(S.market.chemical_plant.ask)})</button>
-        <button class="btn btn-sm btn-primary" onclick="placeOnPlot('${p.id}','oil_generator')">⚡ Build Oil Generator (${fmtShort(S.market.oil_generator.ask)})</button>
-        <button class="btn btn-sm btn-primary" onclick="placeOnPlot('${p.id}','solar_array')">☀️ Build Solar Array (${fmtShort(S.market.solar_array.ask)})</button>
-        ${(landH?.extractors||[]).some(e=>e.goodId==='refinery_unit') ? `<button class="btn btn-sm" onclick="supplyPlotCrudeOil('${p.id}',20)">🛢️ Supply 20x Crude Oil (${fmtMoney(S.market.crude_oil.ask*20)})</button>` : ''}
-        <button class="btn btn-sm" onclick="p.surveyed=true;selectRightTool('survey')">📡 Run Survey Tower</button>
-      </div>
-      <div style="margin-top:8px;font-size:11px;color:var(--text-muted);">Units: ${(landH?.extractors||[]).map(e=>goodById(e.goodId).name).join(', ')||'None'}</div>
+    ${isYours ? estatePanelHTML(p) + `
     ` : `<div class="deed-acts"><button class="btn ${p.owner?'':'btn-primary'}" ${p.owner||S.player.money<p.price?'disabled':''} onclick="buyLandPlot('${p.id}')">${p.owner?`Owned by ${p.owner}`:`Buy for ${fmtShort(p.price)}`}</button></div>
          <p class="deed-hint">${!p.owner && S.player.money < p.price ? `You need ${fmtShort(p.price - S.player.money)} more. ` : ''}Want more land? Buy the neighbouring vacant lots one by one.</p>`}
   `;
@@ -9173,6 +9167,8 @@ function renderSettingsModalContent(bodyEl) {
       ${row('Ownership overlay', seg('ownershipOverlay', [['Off'],['Soft tint'],['Flat color'],['Top wash']]), 'live')}
       ${row('Language', seg('language', [['English'],['Español'],['Deutsch'],['Français']]))}
       ${row('Worker speech bubbles', seg('speechBubbles', [[true,'On'],[false,'Off']]), 'live')}
+      ${row('Labels on your property', seg('propertyPins', [[true,'On'],[false,'Off']]), 'live')}
+      ${row('Owner labels on other buildings', seg('ownerPins', [[true,'On'],[false,'Off']]), 'live')}
       ${row('New content markers', seg('contentMarkers', [[true,'On'],[false,'Off']]), 'live')}`;
   } else if (st === 'sound') {
     leftHtml = `${row('Sound', seg('soundOn', [[true,'On'],[false,'Muted']]))}
@@ -9286,6 +9282,7 @@ searchInput.addEventListener('input', () => {
 
 window.addEventListener('keydown', e => {
   if (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'SELECT') return;
+  if (e.key === 'Escape' && S.ui.zoning) { cancelZoning(); closeLeftPanel(); return; }
   const k = e.key.toLowerCase();
   const panStepM = 120 * (S.settings?.panSpeed || 1);
   if (k === 'h') toggleHideUI();
