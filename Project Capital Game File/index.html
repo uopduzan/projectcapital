@@ -12,6 +12,7 @@
 <script src="https://unpkg.com/three@0.149.0/build/three.min.js"></script>
 <script src="https://unpkg.com/polygon-clipping@0.15.7/dist/polygon-clipping.umd.js"></script>
 <script src="https://unpkg.com/pmtiles@3.2.1/dist/pmtiles.js"></script>
+<script src="econ.js"></script>
 <style>
   :root {
     --bg-app: #04060a;
@@ -310,6 +311,7 @@
     display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 10px; font-weight: 600;
   }
   .rail-btn:hover { background: var(--bg-card-hover); color: var(--text); }
+  tr.sel-row td { background: var(--accent-soft); }
   .rail-btn.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink); }
 
   /* ---------- ATLAS LAYOUT: the map is the game; controls float as small islands at the edges ---------- */
@@ -1108,6 +1110,8 @@ const RECIPES = {
   solar_array: [{ id:'sl_power', name:'Generate Solar Grid Power', inputs:{}, out:{}, cashPerMin: 24.50, desc:'Sells clean kWh to local grid' }]
 };
 
+ECON.addCatalog(GOODS, RECIPES); // the economy's extra goods and recipes (electronics, vehicles, food, timber...)
+
 const WORLD_LANDMARKS = [
   { id:'lm_willis', name:'Willis Tower (Sears Tower)', city:'Chicago', lat:41.8789, lng:-87.6359, heightM:527, floors:108, kind:'commercial_protected', heroId:'willis_tower', suppressR:78, model:'willis', desc:'108-story 9-tube bundled skyscraper with twin spires. Protected Landmark (suites rentable inside).' },
   { id:'lm_cbot', name:'Chicago Board of Trade Building', city:'Chicago', lat:41.8781, lng:-87.6322, heightM:184, floors:44, kind:'commercial_protected', heroId:'cbot_bldg', suppressR:62, model:'cbot', desc:'Art Deco limestone tower topped by Ceres statue. Protected Landmark (suites rentable inside).' },
@@ -1393,7 +1397,8 @@ function loadState() {
 }
 function saveState(silent = true) {
   try {
-    localStorage.setItem('capitalrift_osm_v4', JSON.stringify(S));
+    // the listed companies are saved once, inside the economy; building business figures are a cache
+    localStorage.setItem('capitalrift_osm_v4', JSON.stringify(S, (k, v) => (k === '_biz' || (k === 'companies' && S.econ && v === S.econ.co)) ? undefined : v));
     if (!silent) toast('World state saved locally', 'green');
   } catch (e) {}
 }
@@ -1401,6 +1406,7 @@ function resetWorld() {
   if (!confirm('Reset the entire Project Capital world back to Day 1 ($1,077.60 + Pizza Cart)?')) return;
   localStorage.removeItem('capitalrift_osm_v4');
   S = createDefaultState();
+  econBoot();
   applyTheme(S.settings.theme);
   closeModal();
   stepOutBuilding();
@@ -1426,6 +1432,7 @@ function importSaveJSON(input) {
       if (!p || p.version !== 4 || !p.player || !p.holdings) { toast('Invalid Project Capital save file', 'red'); return; }
       localStorage.setItem('capitalrift_osm_v4', JSON.stringify(p));
       S = loadState();
+      econBoot();
       S.stockSummary = stockSummary;
       applyGraphicsAndVisualSettings(true);
       syncPlotsGeoJSON();
@@ -7292,20 +7299,6 @@ function stepSimulation(realDt) {
   S.sim.lastMinuteAcc += dt;
   S.sim.lastHistoryAcc += dt;
 
-  // Advance real-time clock seconds cleanly (1:1 at 1x)
-  S.sim.secFrac = (S.sim.secFrac || 0) + dt;
-  while (S.sim.secFrac >= 1) {
-    S.sim.secFrac -= 1;
-    S.sim.gameSecond = (S.sim.gameSecond || 0) + 1;
-    if (S.sim.gameSecond >= 60) {
-      S.sim.gameSecond = 0;
-      S.sim.gameMinute = (S.sim.gameMinute || 0) + 1;
-      if (S.sim.gameMinute >= 60) {
-        S.sim.gameMinute = 0;
-        S.sim.gameHour = ((S.sim.gameHour || 0) + 1) % 24;
-      }
-    }
-  }
 
   if (S.player.cartFastTravelCooldown > 0) S.player.cartFastTravelCooldown = Math.max(0, S.player.cartFastTravelCooldown - dt);
   for (const a of S.auctions) if (a.timeLeftSec > 0) a.timeLeftSec = Math.max(0, a.timeLeftSec - dt);
@@ -7314,12 +7307,15 @@ function stepSimulation(realDt) {
     S.sim.lastMinuteAcc -= 60;
     runMinuteMarketPulse();
   }
+  // game clock: one game hour per real minute at 1× speed, so a game day lasts 24 minutes
+  if (S.econ) { const acc = S.sim.lastMinuteAcc; S.sim.gameHour = S.econ.hour; S.sim.gameMinute = Math.floor(acc) % 60; S.sim.gameSecond = Math.floor((acc % 1) * 60); }
   while (S.sim.lastHistoryAcc >= 600) { S.sim.lastHistoryAcc -= 600; recordProductionSample(); }
   checkQuests();
 }
 
 function runEconomyTick(minFraction) {
   let totalNetPerMin = 0, totalAssetVal = 0;
+  const money0 = S.player.money;
 
   for (const h of S.holdings) {
     if (h.kind === 'cart') {
@@ -7327,11 +7323,14 @@ function runEconomyTick(minFraction) {
       if (h.staff > 0 && !h.paused) {
         const st = h.stock || {};
         if ((st.mozzarella||0)>=1 && (st.mushroom||0)>=1 && (st.pepperoni||0)>=1 && (st.dough||0)>=1 && (st.tomato||0)>=1 && (st.propane||0)>=0.2) {
-          const basePerMin = 44.55; // Verified Chicago Loop Pizza Cart rate (x2 bonus week)
+          // pizzas sold per game hour: customers react to your price (the old fixed $44.55/min is the rate at $8.10 in Chicago)
+          const cartPrice = h.price || PIZZA_REF;
+          const pizzas = 5.5 / 1.5 * ECON.customers(S.econ, { lat: h.lat, lng: h.lng, traffic: 1.5, price: cartPrice, refPrice: PIZZA_REF * (S.econ.trendIdx || 1) });
+          const basePerMin = pizzas * cartPrice;
           S.player.money += basePerMin * minFraction;
           h.incomePerMin = basePerMin;
           totalNetPerMin += basePerMin;
-          const use = 0.55 * minFraction;
+          const use = pizzas * 0.1 * minFraction;
           ['mozzarella','mushroom','pepperoni','dough','tomato'].forEach(k => st[k] = Math.max(0, st[k] - use));
           st.propane = Math.max(0, st.propane - use*0.22);
           S.stats.pizzasSold += use;
@@ -7358,6 +7357,16 @@ function runEconomyTick(minFraction) {
               if (recipe.cashPerMin) {
                 S.player.money += recipe.cashPerMin * minFraction * speedMod;
                 roomRevPerMin += recipe.cashPerMin * speedMod;
+              } else if (recipe.kwh) {
+                // generators burn their fuel and sell power to the grid at the local price
+                let ok = true;
+                for (const [inId, rate] of Object.entries(recipe.inputs || {})) if ((h.stock?.[inId] || 0) < rate * minFraction * speedMod) ok = false;
+                item.running = ok;
+                if (ok) {
+                  for (const [inId, rate] of Object.entries(recipe.inputs || {})) h.stock[inId] -= rate * minFraction * speedMod;
+                  const [pla, pln] = holdingLatLng(h), earn = recipe.kwh * powerPrice(pla, pln) * speedMod;
+                  S.player.money += earn * minFraction; roomRevPerMin += earn;
+                }
               } else {
                 let canRun = true;
                 for (const [inId, rate] of Object.entries(recipe.inputs)) {
@@ -7381,7 +7390,7 @@ function runEconomyTick(minFraction) {
           for (const sg of h.shelfGoods) {
             const avail = h.stock?.[sg.goodId] || 0;
             if (avail >= 0.25) {
-              const sold = Math.min(avail, 0.65 * bTraffic * minFraction);
+              const sold = Math.min(avail, 0.65 * minFraction * ECON.customers(S.econ, { lat: bldg?.lat ?? S.player.lat, lng: bldg?.lng ?? S.player.lng, traffic: bTraffic, price: sg.price, refPrice: (S.market[sg.goodId]?.ask || 1) * 1.5 }));
               h.stock[sg.goodId] -= sold;
               const net = sold * sg.price * (1 - cut);
               S.player.money += net;
@@ -7404,6 +7413,15 @@ function runEconomyTick(minFraction) {
           const r = RECIPES[ex.goodId]?.[0];
           if (r) {
             if (r.cashPerMin) { S.player.money += r.cashPerMin * minFraction; landRev += r.cashPerMin; }
+            else if (r.kwh) {
+              let ok = true;
+              for (const [inId, irate] of Object.entries(r.inputs || {})) if (((h.stock || {})[inId] || 0) < irate * minFraction) ok = false;
+              if (ok) {
+                for (const [inId, irate] of Object.entries(r.inputs || {})) h.stock[inId] -= irate * minFraction;
+                const [pla, pln] = holdingLatLng(h), earn = r.kwh * powerPrice(pla, pln);
+                S.player.money += earn * minFraction; landRev += earn;
+              }
+            }
             else {
               let ok = true;
               for (const [inId, irate] of Object.entries(r.inputs || {})) {
@@ -7428,6 +7446,7 @@ function runEconomyTick(minFraction) {
         totalAssetVal += b.appraised;
         let bRev = 0;
         for (const r of b.rooms) if (r.renter && r.renter !== S.player.name) bRev += (r.rentDay / 60);
+        const biz = buildingBusiness(b); if (biz) bRev += biz.profitDay / 24; // the business inside earns for its owner
         S.player.money += bRev * minFraction;
         h.incomePerMin = +bRev.toFixed(2);
         totalNetPerMin += bRev;
@@ -7451,8 +7470,9 @@ function runEconomyTick(minFraction) {
     if (comp) totalAssetVal += sh.qty * comp.price;
   }
 
-  S.player.incomePerMin = +totalNetPerMin.toFixed(2);
-  S.player.netWorth = Math.round(S.player.money + totalAssetVal);
+  EP().week.ops += S.player.money - money0;
+  S.player.incomePerMin = +(totalNetPerMin - (EP().costHour || 0)).toFixed(2);
+  S.player.netWorth = Math.round(S.player.money + totalAssetVal + EP().options.reduce((a, o) => a + (o.collateral || 0), 0) - loanBalance());
 }
 
 function autoHaulLogistics() {
@@ -7478,14 +7498,7 @@ function autoHaulLogistics() {
 }
 
 function runMinuteMarketPulse() {
-  for (const g of GOODS) {
-    const m = S.market[g.id];
-    m.ask = Math.max(0.01, +(m.ask * (0.985 + Math.random()*0.03)).toFixed(2));
-    m.bid = Math.max(0.01, Math.min(m.ask - 0.01, +(m.bid * (0.985 + Math.random()*0.03)).toFixed(2)));
-    const prev = m.history[m.history.length - 1];
-    m.history.push({ t:prev.t+1, o:prev.c, c:m.ask });
-    if (m.history.length > 48) m.history.shift();
-  }
+  econHour(); // one game hour of the world economy: prices, companies, your costs
   // AI Industrial Super Centers actively stabilize refined fuels & petrochemical markets around equilibrium
   for (const site of WORLD_INDUSTRIAL_SITES) {
     for (const [gid, rate] of Object.entries(site.outputs)) {
@@ -7506,11 +7519,6 @@ function runMinuteMarketPulse() {
       S.tradeHistory.unshift({ time:formatGameTime(), side:'BUY ORDER FILLED', goodId:ord.goodId, qty:ord.qty, price:ord.price });
       toast(`Buy order filled: ${ord.qty}x ${goodById(ord.goodId).name} waiting in My Orders`, 'green');
     }
-  }
-  for (const c of [...S.companies, ...S.playerCompanies]) {
-    const d = (Math.random() - 0.49) * 2.4;
-    c.price = Math.max(0.05, +(c.price * (1 + d/100)).toFixed(2));
-    c.change = +(d).toFixed(1);
   }
   renderTicker();
   const npcNames = ['Dearborn Commerce Group', 'American Excavations', 'Vanguard Logistics', 'Great Lakes Refining'];
@@ -7566,6 +7574,365 @@ function checkQuests() {
   }
   if (newlyDone > 0) updateQuestBadge();
 }
+
+/* ============================================================================
+   8b. ECONOMY BRIDGE — connects econ.js (pure simulation) to the game's money,
+   holdings and windows. Nothing here touches the map, 3D or rendering code.
+   One game hour = one real minute at 1× speed; this runs once per game hour.
+   ============================================================================ */
+const PIZZA_REF = 8.10;          // a pizza's usual street price (the cart's old fixed rate at this price)
+const NW_UNLOCK = { loans: 10000, options: 25000 };
+function EP() {
+  return S.econPlayer || (S.econPlayer = { costHour: 0, costs: {}, week: { ops: 0, costs: 0 }, weeks: [], options: [], seq: 1 });
+}
+function econBoot() {
+  const isNew = !S.econ;
+  S.econ = ECON.init(S.econ, { goods: GOODS, recipes: RECIPES, companies: S.companies, playerMoney: S.player.money, seed: (Date.now() & 0xfffff) + 7 });
+  if (isNew) S.econ.hour = (S.sim.gameHour || 0) % 24;
+  S.companies = S.econ.co;            // the listed companies now live in the economy (saved once, linked on load)
+  EP();
+  for (const g of GOODS) if (!S.market[g.id]) S.market[g.id] = { ask: g.ask, bid: g.bid, vol24: g.vol, history: [] };
+  for (const pc of S.playerCompanies) { pc.shares = pc.shares || 1e6; pc.prevClose = pc.prevClose || pc.price; }
+  syncMarketPrices(false);
+}
+// the Exchange shows prices where you are: world price plus shipping from the nearest producer
+function syncMarketPrices(pushHistory) {
+  const E = S.econ;
+  for (const g of GOODS) {
+    const lp = ECON.localPrice(E, g.id, S.player.lat, S.player.lng), m = S.market[g.id];
+    if (!lp || !m) continue;
+    const prev = m.ask;
+    m.ask = lp.ask; m.bid = lp.bid; m.world = lp.world; m.ship = lp.ship; m.vol24 = Math.round(E.mk[g.id].base);
+    if (pushHistory) {
+      const last = m.history[m.history.length - 1];
+      m.history.push({ t: (last ? last.t : 0) + 1, o: prev, c: m.ask });
+      if (m.history.length > 48) m.history.shift();
+    }
+  }
+}
+function econPay(amount, cat) {
+  // positive: the player receives money; negative: the player pays. Taxes go to the government account.
+  const E = S.econ; if (!E || !amount) return;
+  S.player.money += amount;
+  if (amount > 0) ECON.pay(E, 'npc', 'player', amount, cat);
+  else ECON.pay(E, 'player', cat === 'tax' ? 'government' : 'npc', -amount, cat);
+}
+function holdingLatLng(h) {
+  let o = null;
+  if (h.kind === 'cart') o = h;
+  else if (h.kind === 'building') o = S.buildings.find(b => b.id === h.buildingId);
+  else if (h.kind === 'lease') o = findBuildingByRoom(h.roomId);
+  else if (h.kind === 'land') o = S.plots.find(p => p.id === h.plotId);
+  return o && o.lat != null ? [o.lat, o.lng] : [S.player.lat, S.player.lng];
+}
+function machineDraw(g) { return Math.max(1, Math.min(300, g.ask / 400)); } // kWh per game hour
+function powerPrice(lat, lng) { return ECON.regionStats(S.econ, lat, lng).power; }
+// Wages, upkeep, power and property tax, once per game hour
+function playerCostsHour() {
+  const E = S.econ, c = { wages: 0, upkeep: 0, power: 0, tax: 0 };
+  for (const w of S.workers) {
+    const h = w.assignedTo && S.holdings.find(x => x.id === w.assignedTo);
+    const [la, ln] = h ? holdingLatLng(h) : [S.player.lat, S.player.lng];
+    c.wages += ECON.regionStats(E, la, ln).wageDay / 24;
+  }
+  for (const h of S.holdings) {
+    const [la, ln] = holdingLatLng(h);
+    const items = h.kind === 'lease' ? (findRoom(h.roomId)?.items || []) : h.kind === 'land' ? (h.extractors || []) : [];
+    let draw = 0;
+    for (const it of items) {
+      const g = goodById(it.goodId); if (!g) continue;
+      if (['machine', 'extractor', 'power'].includes(g.kind)) c.upkeep += g.ask * 0.001 / 24;
+      if ((g.kind === 'machine' || g.kind === 'extractor') && !h.paused && !it.paused && it.running !== false) draw += machineDraw(g);
+    }
+    if (draw) c.power += draw * powerPrice(la, ln);
+    if (h.kind === 'building') { const b = S.buildings.find(x => x.id === h.buildingId); if (b) c.tax += (b.appraised || 0) * 0.0001 / 24; }
+    if (h.kind === 'land') { const p = S.plots.find(x => x.id === h.plotId); if (p) c.tax += (p.price || 0) * 0.0001 / 24; }
+  }
+  const total = c.wages + c.upkeep + c.power + c.tax;
+  econPay(-c.wages, 'wages'); econPay(-c.upkeep, 'upkeep'); econPay(-c.power, 'power'); econPay(-c.tax, 'tax');
+  const ep = EP(); ep.costHour = total; ep.costs = c; ep.week.costs += total;
+  // loan interest builds up on the balance
+  ECON.accrueLoans(E);
+}
+function econHour() {
+  const E = S.econ; if (!E) return;
+  // money changed by anything outside the engine (quests, purchases) is recorded so the books still balance
+  const drift = S.player.money - E.acct.player;
+  if (Math.abs(drift) > 1e-6) { if (drift > 0) ECON.pay(E, 'npc', 'player', drift, 'other'); else ECON.pay(E, 'player', 'npc', -drift, 'other'); }
+  ECON.hour(E, { onDay: econDay, onWeek: econWeek });
+  playerCostsHour();
+  stepPlayerCompanies();
+  syncMarketPrices(true);
+}
+function econDay(E) {
+  const nw = S.player.netWorth || 0;
+  if (nw >= NW_UNLOCK.loans && !E.unlocks.loans) { E.unlocks.loans = true; toast('Bank loans unlocked: open Exchange → Bank', 'amber'); }
+  if (nw >= NW_UNLOCK.options && !E.unlocks.options) { E.unlocks.options = true; toast('Options trading unlocked: open Exchange → Options', 'amber'); }
+  settleOptions(E);
+}
+function econWeek(E) {
+  const ep = EP();
+  // dividends on shares you hold
+  let div = 0;
+  for (const [tk, sh] of Object.entries(S.sharesHeld)) { const c = E.co.find(x => x.ticker === tk); if (c && sh.qty > 0 && c.divPerShare > 0) div += sh.qty * c.divPerShare; }
+  if (div > 0) { econPay(div, 'dividends'); toast(`Dividends paid: +${fmtMoney(div)}`, 'green'); }
+  // your operating result for the week, and 15% tax on a profit
+  const profit = ep.week.ops - ep.week.costs;
+  const tax = profit > 0 ? profit * 0.15 : 0;
+  if (tax > 0) econPay(-tax, 'tax');
+  ep.weeks.unshift({ week: E.week, ops: ep.week.ops, costs: ep.week.costs, tax, profit: profit - tax });
+  if (ep.weeks.length > 12) ep.weeks.pop();
+  ep.week = { ops: 0, costs: 0 };
+  toast(`Week ${E.week} closed: ${profit - tax >= 0 ? 'profit' : 'loss'} ${fmtMoney(profit - tax)}${tax ? ` after ${fmtMoney(tax)} tax` : ''}`, profit >= 0 ? 'green' : 'red');
+}
+/* ---------- your companies on the stock market ---------- */
+function playerCoEPS(pc) {
+  const w = EP().weeks.slice(0, 4);
+  if (!w.length) return 0;
+  return w.reduce((a, b) => a + b.profit, 0) * (4 / w.length) / (pc.shares || 1e6);
+}
+function canIPO() { const w = EP().weeks.slice(0, 4); return w.length >= 4 && w.every(x => x.profit > 0); }
+function ipoCompany(tk) {
+  const pc = S.playerCompanies.find(x => x.ticker === tk); if (!pc || pc.listed) return;
+  if (!canIPO()) { toast('Going public needs 4 profitable weeks in a row', 'red'); return; }
+  const price = Math.max(1, playerCoEPS(pc) * 15);
+  pc.listed = true; pc.price = pc.prevClose = price; pc.mood = 1; pc.sector = 'Player company';
+  const sold = Math.round(pc.shares * 0.3);
+  econPay(sold * price, 'ipo');
+  S.sharesHeld[tk] = { qty: pc.shares - sold, cost: 0, own: true };
+  toast(`${pc.name} is public at ${fmtMoney(price)} a share: sold 30% for ${fmtMoney(sold * price)}`, 'green');
+  renderTicker(); renderModalContent('company'); refreshAllUI();
+}
+function stepPlayerCompanies() {
+  const E = S.econ;
+  for (const pc of S.playerCompanies) {
+    if (!pc.listed) { pc.change = 0; continue; }
+    if (E.hour === 0) pc.prevClose = pc.price;
+    pc.mood = Math.max(0.75, Math.min(1.3, (pc.mood || 1) + (1 - (pc.mood || 1)) * 0.02 + (Math.random() - 0.5) * 0.01));
+    const fair = Math.max(0.5, playerCoEPS(pc) * 15 * pc.mood);
+    pc.price = Math.max(0.05, Math.min(pc.prevClose * 1.1, Math.max(pc.prevClose * 0.9, pc.price + (fair - pc.price) * 0.01)));
+    pc.change = +((pc.price / pc.prevClose - 1) * 100).toFixed(2);
+  }
+}
+function listedCompanies() { return S.econ ? [...S.econ.co, ...S.playerCompanies.filter(p => p.listed)] : [...S.companies]; }
+/* ---------- shares ---------- */
+function shareFee(v) { return 1 + v * 0.001; }
+function lockedShares(tk) { return EP().options.filter(o => o.side === 'short' && o.type === 'call' && o.under === tk).reduce((a, o) => a + o.qty * 100, 0); }
+function tradeShare(tk, d) {
+  const c = listedCompanies().find(x => x.ticker === tk); if (!c) return;
+  const qty = Math.max(1, Math.floor(Math.abs(d)));
+  if (c.halted) { toast(`${tk} hit its daily limit; trading resumes tomorrow`, 'amber'); return; }
+  const held = S.sharesHeld[tk] || (S.sharesHeld[tk] = { qty: 0, cost: 0 });
+  if (d > 0) {
+    const v = qty * c.price, fee = shareFee(v);
+    if (S.player.money < v + fee) { toast(`Need ${fmtMoney(v + fee)}`, 'red'); return; }
+    econPay(-v, 'shares'); econPay(-fee, 'fees');
+    held.cost = (held.cost || 0) + v; held.qty += qty;
+    toast(`Bought ${qty} ${tk} for ${fmtMoney(v)} (+${fmtMoney(fee)} fee)`, 'green');
+  } else {
+    const free = held.qty - lockedShares(tk);
+    if (free < qty) { toast(free > 0 ? `Only ${free} ${tk} shares are free to sell (the rest cover calls you sold)` : `You hold no free ${tk} shares`, 'red'); return; }
+    const v = qty * c.price, fee = shareFee(v);
+    held.cost = held.qty ? held.cost * (held.qty - qty) / held.qty : 0; held.qty -= qty;
+    econPay(v, 'shares'); econPay(-fee, 'fees');
+    toast(`Sold ${qty} ${tk} for ${fmtMoney(v)} (−${fmtMoney(fee)} fee)`, 'green');
+  }
+  S.stats.tradesCount++;
+  renderModalContent('exchange'); refreshAllUI();
+}
+/* ---------- options: 100 shares a contract, settled in cash; you can buy, or sell only when covered ---------- */
+function openOption(under, type, K, exp, side, qty) {
+  const E = S.econ; qty = Math.max(1, Math.floor(qty || 1));
+  if (!E.unlocks.options) { toast(`Options unlock at ${fmtMoney(NW_UNLOCK.options)} net worth`, 'red'); return; }
+  const q = ECON.optionQuote(E, under, K, exp, type); if (!q) return;
+  const fee = 0.65 * qty;
+  if (side === 'long') {
+    const cost = q.ask * 100 * qty;
+    if (S.player.money < cost + fee) { toast(`Need ${fmtMoney(cost + fee)}`, 'red'); return; }
+    econPay(-cost, 'options'); econPay(-fee, 'fees');
+  } else if (type === 'call') {
+    const free = (S.sharesHeld[under]?.qty || 0) - lockedShares(under);
+    if (under === 'PCX' || free < qty * 100) { toast(`A covered call needs ${qty * 100} free ${under} shares`, 'red'); return; }
+    econPay(q.bid * 100 * qty, 'options'); econPay(-fee, 'fees');
+  } else {
+    const collateral = K * 100 * qty;
+    if (S.player.money < collateral) { toast(`A cash-secured put sets aside ${fmtMoney(collateral)}`, 'red'); return; }
+    econPay(-collateral, 'collateral'); econPay(q.bid * 100 * qty, 'options'); econPay(-fee, 'fees');
+  }
+  const ep = EP();
+  ep.options.push({ id: ep.seq++, under, type, K, exp, side, qty, premium: side === 'long' ? q.ask : q.bid, collateral: side === 'short' && type === 'put' ? K * 100 * qty : 0 });
+  toast(`${side === 'long' ? 'Bought' : 'Sold'} ${qty} ${under} ${K} ${type}${qty > 1 ? 's' : ''}, day ${exp} expiry`, 'green');
+  renderModalContent('exchange'); refreshAllUI();
+}
+function optPayoff(o, spot) { return Math.max(0, o.type === 'call' ? spot - o.K : o.K - spot) * 100 * o.qty; }
+function underPrice(tk) { return tk === 'PCX' ? S.econ.index.price : (listedCompanies().find(c => c.ticker === tk)?.price || 0); }
+function closeOption(id) {
+  const ep = EP(), i = ep.options.findIndex(o => o.id === id); if (i < 0) return;
+  const o = ep.options[i], q = ECON.optionQuote(S.econ, o.under, o.K, o.exp, o.type);
+  if (o.side === 'long') econPay(q.bid * 100 * o.qty, 'options');
+  else {
+    const cost = q.ask * 100 * o.qty;
+    if (S.player.money + o.collateral < cost) { toast(`Need ${fmtMoney(cost)} to buy it back`, 'red'); return; }
+    if (o.collateral) econPay(o.collateral, 'collateral');
+    econPay(-cost, 'options');
+  }
+  ep.options.splice(i, 1);
+  toast('Position closed', 'green'); renderModalContent('exchange'); refreshAllUI();
+}
+function settleOptions(E) {
+  const ep = EP();
+  for (const o of ep.options.filter(x => x.exp <= E.day)) {
+    const pay = optPayoff(o, underPrice(o.under));
+    if (o.side === 'long') { if (pay > 0) econPay(pay, 'options'); toast(`${o.under} ${o.K} ${o.type} expired: ${pay > 0 ? '+' + fmtMoney(pay) : 'worthless'}`, pay > 0 ? 'green' : 'amber'); }
+    else {
+      if (o.collateral) econPay(o.collateral, 'collateral');
+      if (pay > 0) {
+        if (S.player.money < pay && o.type === 'call') {
+          // not enough cash: sell the covering shares to pay what's owed
+          const held = S.sharesHeld[o.under], px = underPrice(o.under), need = Math.min(held.qty, Math.ceil((pay - S.player.money) / px));
+          held.qty -= need; econPay(need * px, 'shares');
+        }
+        econPay(-pay, 'options');
+      }
+      toast(`Your ${o.under} ${o.K} ${o.type} expired${pay > 0 ? `: you paid ${fmtMoney(pay)}` : ' worthless: you keep the premium'}`, pay > 0 ? 'amber' : 'green');
+    }
+  }
+  ep.options = ep.options.filter(x => x.exp > E.day);
+}
+/* ---------- bank ---------- */
+function takeLoan(amount) {
+  const E = S.econ, lim = ECON.loanLimit(E, S.player.netWorth) - E.loans.reduce((a, l) => a + l.balance, 0);
+  amount = Math.floor(amount || 0);
+  if (!E.unlocks.loans) { toast(`Loans unlock at ${fmtMoney(NW_UNLOCK.loans)} net worth`, 'red'); return; }
+  if (amount <= 0 || amount > lim) { toast(`You can borrow up to ${fmtMoney(Math.max(0, lim))}`, 'red'); return; }
+  E.loans.push({ id: Date.now(), principal: amount, balance: amount, day: E.day });
+  econPay(amount, 'loans');
+  toast(`Borrowed ${fmtMoney(amount)} at ${(ECON.loanRate(E) * 100).toFixed(1)}% a year`, 'green');
+  renderModalContent('exchange'); refreshAllUI();
+}
+function repayLoan(id, amount) {
+  const E = S.econ, l = E.loans.find(x => x.id === id); if (!l) return;
+  const pay = Math.min(l.balance, amount || l.balance, S.player.money);
+  if (pay <= 0) { toast('No cash to repay with', 'red'); return; }
+  econPay(-pay, 'loans'); l.balance -= pay;
+  if (l.balance < 0.01) E.loans = E.loans.filter(x => x !== l);
+  toast(`Repaid ${fmtMoney(pay)}`, 'green'); renderModalContent('exchange'); refreshAllUI();
+}
+function loanBalance() { return (S.econ?.loans || []).reduce((a, l) => a + l.balance, 0); }
+/* ---------- buildings: the real business inside ---------- */
+function buildingBusiness(b) {
+  if (!b) return null;
+  const E = S.econ;
+  if (!b._biz || b._biz.day !== E.day) b._biz = { day: E.day, ...ECON.businessFor(E, b) };
+  return b._biz;
+}
+/* ---------- windows ---------- */
+const pct = (v, d = 1) => (v >= 0 ? '+' : '') + (v * 100).toFixed(d) + '%';
+function renderSharesTab() {
+  const E = S.econ, sel = S.ui.shareTk || E.co[0].ticker;
+  const c = sel === 'PCX' ? E.index : listedCompanies().find(x => x.ticker === sel) || E.co[0];
+  const rows = listedCompanies().map(co => {
+    const h = S.sharesHeld[co.ticker]?.qty || 0, pe = co.epsTTM > 0 ? (co.price / co.epsTTM).toFixed(1) : '–';
+    return `<tr class="${co.ticker === sel ? 'sel-row' : ''}" onclick="S.ui.shareTk='${co.ticker}';renderModalContent('exchange')" style="cursor:pointer;">
+      <td><strong>${co.name}</strong> <span class="tag">${co.ticker}</span>${co.halted ? ' <span class="tag tag-amber">limit</span>' : ''}</td>
+      <td>${fmtMoney(co.price)}</td><td style="color:${co.change >= 0 ? 'var(--green)' : 'var(--red)'};">${co.change >= 0 ? '+' : ''}${(+co.change).toFixed(2)}%</td>
+      <td>${pe}</td><td>${co.divYield ? (co.divYield * 100).toFixed(1) + '%' : '–'}</td><td>${h || ''}</td></tr>`;
+  }).join('');
+  const books = (c.books || []).slice(0, 4).map(b => `<tr><td>Week ${b.week}</td><td>${fmtShort(b.revenue)}</td><td style="color:${b.profit >= 0 ? 'var(--green)' : 'var(--red)'}">${fmtShort(b.profit)}</td><td>${fmtMoney(b.eps)}</td></tr>`).join('');
+  const held = S.sharesHeld[c.ticker];
+  const sec = ECON.SECTORS.find(s => s.id === c.sector);
+  return `<div class="grid-2" style="grid-template-columns:1.25fr 1fr;gap:14px;">
+    <div><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap;">
+      <div><strong>${E.index.name}</strong> ${fmtMoney(E.index.price).replace('$', '')} <span style="color:${E.index.change >= 0 ? 'var(--green)' : 'var(--red)'}">${E.index.change >= 0 ? '+' : ''}${E.index.change.toFixed(2)}%</span></div>
+      <span style="font-size:12px;color:var(--text-muted);">Prices follow company profits. A stock that moves 10% in a day pauses until tomorrow.</span></div>
+      <table><thead><tr><th>Company</th><th>Price</th><th>Today</th><th>P/E</th><th>Yield</th><th>Held</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="card" style="padding:14px;align-self:start;">
+      <h3 style="margin:0;">${c.name}</h3>
+      <div style="font-size:12px;color:var(--text-muted);margin-bottom:8px;">${sec ? sec.name : c.sector || 'Index'}${c.region ? ' · ' + (ECON.REGIONS.find(r => r.id === c.region)?.name || '') : ''}</div>
+      <div style="font-size:26px;font-weight:800;">${fmtMoney(c.price)}</div>
+      <canvas id="share-chart" width="360" height="90" style="width:100%;height:90px;margin:6px 0;"></canvas>
+      ${c.ticker !== 'PCX' ? `<div style="display:flex;gap:6px;align-items:center;margin:8px 0;flex-wrap:wrap;">
+        <input id="share-qty" type="number" min="1" value="10" class="input" style="width:90px;">
+        <button class="btn btn-green" onclick="tradeShare('${c.ticker}',+document.getElementById('share-qty').value)">Buy</button>
+        <button class="btn btn-red" onclick="tradeShare('${c.ticker}',-document.getElementById('share-qty').value)">Sell</button></div>
+      <div style="font-size:12px;color:var(--text-muted);">You hold ${held?.qty || 0}${held?.qty ? ` · paid ${fmtMoney(held.cost || 0)} · worth ${fmtMoney(held.qty * c.price)}` : ''}. Fee $1 + 0.1%.</div>
+      ${books ? `<table style="margin-top:10px;"><thead><tr><th>Quarter</th><th>Revenue</th><th>Profit</th><th>EPS</th></tr></thead><tbody>${books}</tbody></table>` : '<div style="font-size:12px;color:var(--text-muted);margin-top:8px;">First earnings at the end of this game week.</div>'}` : ''}
+    </div></div>`;
+}
+function drawShareChart() {
+  const cv = document.getElementById('share-chart'); if (!cv) return;
+  const E = S.econ, sel = S.ui.shareTk || E.co[0].ticker;
+  const c = sel === 'PCX' ? E.index : listedCompanies().find(x => x.ticker === sel);
+  const h = [...((c && c.hist) || []), c ? c.price : 0].filter(Number.isFinite);
+  const x = cv.getContext('2d'); x.clearRect(0, 0, cv.width, cv.height);
+  if (h.length < 2) return;
+  const lo = Math.min(...h), hi = Math.max(...h), col = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#2a5bd7';
+  x.strokeStyle = col; x.lineWidth = 2; x.beginPath();
+  h.forEach((v, i) => { const px = 4 + i / (h.length - 1) * (cv.width - 8), py = cv.height - 6 - (v - lo) / (hi - lo || 1) * (cv.height - 12); i ? x.lineTo(px, py) : x.moveTo(px, py); });
+  x.stroke();
+}
+function renderOptionsTab() {
+  const E = S.econ;
+  if (!E.unlocks.options) return `<div class="card" style="padding:18px;"><h3 style="margin-top:0;">Options unlock at ${fmtMoney(NW_UNLOCK.options)} net worth</h3><p style="color:var(--text-muted);margin:0;">You're at ${fmtMoney(S.player.netWorth || 0)}. Calls pay when a stock rises above the strike, puts when it falls below. Each contract covers 100 shares and is settled in cash.</p></div>`;
+  const unders = ['PCX', ...[...E.co].sort((a, b) => b.price * b.shares - a.price * a.shares).slice(0, 10).map(c => c.ticker)];
+  const u = unders.includes(S.ui.optUnder) ? S.ui.optUnder : unders[0];
+  const chain = ECON.optionChain(E, u), qn = 'opt-qty';
+  const exps = [...new Set(chain.map(r => r.exp))];
+  const ep = EP();
+  const pos = ep.options.map(o => {
+    const q = ECON.optionQuote(E, o.under, o.K, o.exp, o.type), val = (o.side === 'long' ? q.bid : -q.ask) * 100 * o.qty, paid = (o.side === 'long' ? -o.premium : o.premium) * 100 * o.qty;
+    return `<tr><td>${o.side === 'long' ? 'Bought' : 'Sold'} ${o.qty} × ${o.under} ${o.K} ${o.type}</td><td>Day ${o.exp}</td><td style="color:${val + paid >= 0 ? 'var(--green)' : 'var(--red)'}">${fmtMoney(val + paid)}</td><td><button class="btn btn-sm" onclick="closeOption(${o.id})">Close</button></td></tr>`;
+  }).join('');
+  const cell = (r, type, exp) => { const q = r[type]; return `<td>${fmtMoney(q.ask)}<div style="display:flex;gap:3px;margin-top:3px;"><button class="btn btn-sm btn-green" onclick="openOption('${u}','${type}',${r.K},${exp},'long',+document.getElementById('${qn}').value)">Buy</button><button class="btn btn-sm" title="${type === 'call' ? 'Covered call: needs 100 shares per contract' : 'Cash-secured put: sets aside the strike × 100'}" onclick="openOption('${u}','${type}',${r.K},${exp},'short',+document.getElementById('${qn}').value)">Sell</button></div></td>`; };
+  return `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
+      <select class="input" onchange="S.ui.optUnder=this.value;renderModalContent('exchange')">${unders.map(t => `<option ${t === u ? 'selected' : ''}>${t}</option>`).join('')}</select>
+      <span>Spot <strong>${fmtMoney(underPrice(u))}</strong></span>
+      <label style="display:flex;gap:6px;align-items:center;">Contracts <input id="${qn}" type="number" min="1" value="1" class="input" style="width:70px;"></label>
+      <span style="font-size:12px;color:var(--text-muted);">Priced with Black–Scholes. You can buy, or sell only covered (calls need the shares, puts set aside cash). Settled in cash at expiry.</span></div>
+    ${exps.map(exp => `<h4 style="margin:10px 0 6px;">Expires day ${exp} · ${Math.max(0, ECON.hoursLeft(E, exp)).toFixed(0)} game hours left</h4>
+      <table><thead><tr><th>Call (per share)</th><th>Strike</th><th>Put (per share)</th></tr></thead><tbody>
+      ${chain.filter(r => r.exp === exp).map(r => `<tr>${cell(r, 'call', exp)}<td style="font-weight:800;${Math.abs(r.K - underPrice(u)) < (r.K * 0.03) ? 'color:var(--accent)' : ''}">${fmtMoney(r.K)}</td>${cell(r, 'put', exp)}</tr>`).join('')}</tbody></table>`).join('')}
+    <h4 style="margin:14px 0 6px;">Your positions</h4>${pos ? `<table><thead><tr><th>Position</th><th>Expiry</th><th>Profit now</th><th></th></tr></thead><tbody>${pos}</tbody></table>` : '<div style="color:var(--text-muted);">No open positions.</div>'}`;
+}
+function renderBankTab() {
+  const E = S.econ, lim = ECON.loanLimit(E, S.player.netWorth), owed = loanBalance();
+  const rs = ECON.regionStats(E, S.player.lat, S.player.lng);
+  const loans = E.loans.map(l => `<tr><td>${fmtMoney(l.principal)} from day ${l.day}</td><td>${fmtMoney(l.balance)}</td><td><button class="btn btn-sm" onclick="repayLoan(${l.id})">Repay all</button></td></tr>`).join('');
+  return `<div class="grid-4" style="margin-bottom:12px;">
+      <div class="card" style="padding:10px;"><div style="font-size:19px;font-weight:900;">${(E.rate * 100).toFixed(2)}%</div><div style="font-size:11px;color:var(--text-muted);">Central bank rate</div></div>
+      <div class="card" style="padding:10px;"><div style="font-size:19px;font-weight:900;">${(E.inflation * 100).toFixed(2)}%</div><div style="font-size:11px;color:var(--text-muted);">Inflation (target 2%)</div></div>
+      <div class="card" style="padding:10px;"><div style="font-size:19px;font-weight:900;">${(ECON.loanRate(E) * 100).toFixed(2)}%</div><div style="font-size:11px;color:var(--text-muted);">Your loan rate</div></div>
+      <div class="card" style="padding:10px;"><div style="font-size:19px;font-weight:900;">${fmtMoney(owed)}</div><div style="font-size:11px;color:var(--text-muted);">You owe</div></div></div>
+    ${E.unlocks.loans ? `<div class="card" style="padding:14px;margin-bottom:12px;"><h3 style="margin-top:0;">Borrow</h3>
+      <p style="color:var(--text-muted);margin:0 0 8px;">Up to half your net worth: ${fmtMoney(Math.max(0, lim - owed))} available. Interest is added every game hour; repay any time.</p>
+      <div style="display:flex;gap:8px;"><input id="loan-amt" type="number" min="1000" step="1000" value="${Math.min(10000, Math.max(0, Math.floor((lim - owed) / 1000) * 1000))}" class="input" style="width:140px;"><button class="btn btn-primary" onclick="takeLoan(+document.getElementById('loan-amt').value)">Borrow</button></div></div>
+      ${loans ? `<table><thead><tr><th>Loan</th><th>Balance</th><th></th></tr></thead><tbody>${loans}</tbody></table>` : ''}`
+      : `<div class="card" style="padding:14px;"><h3 style="margin-top:0;">Loans unlock at ${fmtMoney(NW_UNLOCK.loans)} net worth</h3><p style="color:var(--text-muted);margin:0;">You're at ${fmtMoney(S.player.netWorth || 0)}.</p></div>`}
+    <p style="font-size:12px;color:var(--text-muted);margin-top:12px;">Here (${rs.region.name}): a worker costs ${fmtMoney(rs.wageDay)} a game day and power ${fmtMoney(rs.power)}/kWh. The bank raises rates when inflation runs above 2% and cuts them when it runs below.</p>`;
+}
+function renderCompanyEconomy() {
+  const ep = EP(), c = ep.costs || {}, E = S.econ;
+  const pc = S.playerCompanies[0];
+  const wk = ep.weeks.slice(0, 4).map(w => `<tr><td>Week ${w.week}</td><td>${fmtMoney(w.ops)}</td><td>${fmtMoney(-w.costs)}</td><td>${fmtMoney(-w.tax)}</td><td style="color:${w.profit >= 0 ? 'var(--green)' : 'var(--red)'}">${fmtMoney(w.profit)}</td></tr>`).join('');
+  return `<div class="card" style="padding:14px;margin-bottom:12px;">
+    <h3 style="margin-top:0;">This game hour's running costs: ${fmtMoney(ep.costHour || 0)}</h3>
+    <div class="grid-4">${[['Wages', c.wages], ['Machine upkeep', c.upkeep], ['Power', c.power], ['Property tax', c.tax]].map(([l, v]) => `<div><div style="font-weight:800;">${fmtMoney(v || 0)}</div><div style="font-size:11px;color:var(--text-muted);">${l}</div></div>`).join('')}</div>
+    <p style="font-size:12px;color:var(--text-muted);margin:10px 0 0;">Game day ${E.day} · week ${E.week}. Profit is taxed 15% when each week closes. This week so far: ${fmtMoney(ep.week.ops)} earned, ${fmtMoney(-ep.week.costs)} costs.</p>
+    ${wk ? `<table style="margin-top:10px;"><thead><tr><th>Week</th><th>Earned</th><th>Costs</th><th>Tax</th><th>Profit</th></tr></thead><tbody>${wk}</tbody></table>` : ''}
+    ${pc ? (pc.listed ? `<p style="margin:10px 0 0;"><strong>${pc.name}</strong> is public at ${fmtMoney(pc.price)}.</p>` : `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:10px;flex-wrap:wrap;"><span>${canIPO() ? `${pc.name} can go public: sell 30% of its shares at 15× earnings.` : `${pc.name} can go public after 4 profitable weeks in a row (${ep.weeks.slice(0, 4).filter(w => w.profit > 0).length}/4).`}</span><button class="btn btn-primary" ${canIPO() ? '' : 'disabled'} onclick="ipoCompany('${pc.ticker}')">Go public</button></div>`) : ''}
+  </div>`;
+}
+function renderRegionEconomy() {
+  const E = S.econ, c = map ? map.getCenter() : { lat: S.player.lat, lng: S.player.lng };
+  const rs = ECON.regionStats(E, c.lat, c.lng);
+  const top = Object.entries(rs.jobs).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([id, n]) => `<div style="display:flex;justify-content:space-between;"><span>${ECON.SECTORS.find(s => s.id === id)?.name || id}</span><span>${(n / 1e6).toFixed(2)}M</span></div>`).join('');
+  return `<div class="card" style="padding:10px;margin-bottom:10px;"><strong>${rs.region.name} economy</strong>
+    <div class="grid-2" style="gap:6px;margin:6px 0;font-size:12px;">
+      <div><b>${rs.region.pop.toFixed(1)}M</b><div style="color:var(--text-muted);">people</div></div><div><b>$${rs.region.inc}k</b><div style="color:var(--text-muted);">income per person</div></div>
+      <div><b>${fmtMoney(rs.wageDay)}</b><div style="color:var(--text-muted);">wage per game day</div></div><div><b>${fmtMoney(rs.power)}</b><div style="color:var(--text-muted);">power per kWh</div></div></div>
+    <div style="font-size:12px;"><div style="color:var(--text-muted);margin-bottom:2px;">Biggest employers</div>${top}</div></div>`;
+}
+function setCartPrice(id, v) { const h = S.holdings.find(x => x.id === id); if (h) { h.price = Math.max(0.5, +v || PIZZA_REF); toast(`Pizza price set to ${fmtMoney(h.price)}`, 'green'); } }
 
 /* ============================================================================
    9. GAME ACTIONS & NAVIGATION
@@ -7709,7 +8076,7 @@ function executeMarketTrade(goodId, side, qty, deliverTarget = 'player') {
     const cost = +(qty * m.ask).toFixed(2);
     if (S.player.money < cost) { toast(`Need ${fmtMoney(cost)}`, 'red'); return; }
     S.player.money -= cost;
-    if (qty >= 50) m.ask = +(m.ask * (1 + Math.min(0.08, qty/5000))).toFixed(2);
+    ECON.trade(S.econ, goodId, qty); syncMarketPrices(false); // your purchase comes out of the world stockpile
     S.stats.tradesCount++;
     S.tradeHistory.unshift({ time:formatGameTime(), side:'INSTANT BUY', goodId, qty, price:m.ask });
     if (deliverTarget === 'bag') { addToBag(goodId, qty); toast(`Bought ${qty}x ${g.name} -> Bag`, 'green'); }
@@ -7731,6 +8098,7 @@ function executeMarketTrade(goodId, side, qty, deliverTarget = 'player') {
     }
     if (sold <= 0) { toast(`You hold no ${g.name} to sell.`, 'red'); return; }
     const rev = +(sold * m.bid).toFixed(2);
+    ECON.trade(S.econ, goodId, -sold); syncMarketPrices(false);
     S.player.money += rev; S.stats.tradesCount++;
     S.tradeHistory.unshift({ time:formatGameTime(), side:'INSTANT SELL', goodId, qty:sold, price:m.bid });
     toast(`Sold ${sold}x ${g.name} for +${fmtMoney(rev)}`, 'green');
@@ -7828,6 +8196,7 @@ function openBuildingDeedPanel(bldgId) {
       <div><b>${b.footTraffic}×</b><span>Traffic</span></div>
     </div>
     <div class="deed-owner"><div class="av">${isYours ? ico('key', 'width:16px;height:16px') : initials}</div><div>${isYours ? 'You own this building' : b.owner}<span>${rentedCount} of ${b.rooms.length} suites held · ${availRooms.length} free to rent</span></div></div>
+    ${(() => { const bz = buildingBusiness(b); return bz ? `<div class="deed-owner"><div class="av">${ico('store', 'width:16px;height:16px')}</div><div>${bz.label} · ${bz.sectorName}<span>${fmtShort(bz.revDay)} sales, ${fmtShort(bz.profitDay)} profit a game day · ${bz.staff} staff${isYours ? ' · the profit is yours' : ''}</span></div></div>` : ''; })()}
     ${b.unpurchasable ? `<div class="deed-note">${b.protectedReason || 'A major landmark. Its deed is not for sale, but you can still rent space inside.'}</div>` : ''}
     <div class="deed-acts">
       ${canBuy ? `<button class="btn btn-primary" onclick="buyBuilding('${b.id}')">${ico('key', 'width:18px;height:18px')}Buy for ${fmtShort(b.appraised)}</button>` : ''}
@@ -8223,7 +8592,7 @@ function selectRightTool(tool) {
   if (tool === 'region') {
     if (!S.layers.heatMap) S.layers.heatMap = 'sun';
     const modes = [['traffic','🚶 Traffic'],['wealth','💵 Wealth'],['players','👥 Players'],['renters','🏠 Renters'],['shipping','🚚 Shipping'],['buildings','🏢 Buildings'],['power','⚡ Power'],['wind','💨 Wind'],['sun','☀️ Sun'],['heat','🔥 Heat']];
-    panel.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;"><strong>REGION INFO</strong><button class="btn btn-sm" onclick="selectRightTool('world')">✕</button></div>
+    panel.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;"><strong>REGION INFO</strong><button class="btn btn-sm" onclick="selectRightTool('world')">✕</button></div>${renderRegionEconomy()}
       <div class="grid-3" style="gap:6px;margin-bottom:8px;">${modes.map(([id,l])=>`<button class="btn btn-sm ${S.layers.heatMap===id?'btn-primary':''}" onclick="S.layers.heatMap='${id}';selectRightTool('region')">${l}</button>`).join('')}</div>`;
     if (regLeg) {
       const mLabel = { sun:'SUN ($3/min -> $25+/min)', wind:'WIND ($1/min -> $18+/min)', wealth:'WEALTH ($2/m² -> $1,400+/m²)', traffic:'TRAFFIC (x0.4 -> x3.2)', power:'POWER ($0.08 -> $0.28/kWh)' }[S.layers.heatMap] || S.layers.heatMap.toUpperCase();
@@ -8284,7 +8653,7 @@ function renderModalContent(name) {
     } else {
       const list = S.holdings.filter(h => t==='everything'||(t==='carts'&&h.kind==='cart')||(t==='leases'&&h.kind==='lease')||(t==='buildings'&&h.kind==='building')||(t==='land'&&h.kind==='land'));
       mainHtml = `<table><thead><tr><th>Holding</th><th>Type</th><th>Income/min</th><th>Staff</th><th>Actions</th></tr></thead><tbody>
-        ${list.map(h=>`<tr><td><strong>${h.name}</strong><div style="font-size:10px;color:var(--text-muted);">${h.buildingName||h.hub}</div></td><td><span class="tag">${h.kind}</span></td><td style="font-weight:800;color:${h.incomePerMin>=0?'var(--green)':'var(--red)'};">${fmtMoney(h.incomePerMin)}/min</td><td>${h.staff||0}/${h.maxStaff||1}</td>
+        ${list.map(h=>`<tr><td><strong>${h.name}</strong><div style="font-size:10px;color:var(--text-muted);">${h.buildingName||h.hub}</div>${h.kind==='cart'?`<label style="display:flex;gap:6px;align-items:center;margin-top:4px;font-size:11px;">Pizza price <input type="number" step="0.1" min="0.5" class="input" style="width:72px;padding:3px 6px;" value="${(h.price||PIZZA_REF).toFixed(2)}" onchange="setCartPrice('${h.id}',this.value)"></label>`:''}</td><td><span class="tag">${h.kind}</span></td><td style="font-weight:800;color:${h.incomePerMin>=0?'var(--green)':'var(--red)'};">${fmtMoney(h.incomePerMin)}/min</td><td>${h.staff||0}/${h.maxStaff||1}</td>
         <td style="display:flex;gap:4px;"><button class="btn btn-sm" onclick="assignWorkerToHolding('${h.id}')">Hire</button><button class="btn btn-sm" onclick="layoffWorkerFromHolding('${h.id}')">Lay off</button><button class="btn btn-sm btn-primary" onclick="showMeHolding('${h.id}')">👁 Show me</button></td></tr>`).join('')}
       </tbody></table>`;
     }
@@ -8323,7 +8692,7 @@ function renderModalContent(name) {
     const cats = ['All', ...new Set(GOODS.map(it => it.cat))];
     const spreadPct = m.bid > 0 ? (((m.ask - m.bid) / m.bid) * 100).toFixed(1) : '0.0';
     const spreadAmt = (m.ask - m.bid).toFixed(2);
-    const tabs = [['market','MARKET'],['shares','SHARES'],['myorders',`MY ORDERS (${S.orders.length+S.deliveries.length})`],['history','HISTORY']];
+    const tabs = [['market','MARKET'],['shares','SHARES'],['options','OPTIONS'],['bank','BANK'],['myorders',`MY ORDERS (${S.orders.length+S.deliveries.length})`],['history','HISTORY']];
     let tb = '';
     if (et === 'market') {
       const delOpts = [`<option value="player">My location (Street Crate)</option>`,`<option value="bag">My Bag</option>`,...S.holdings.map(h=>`<option value="${h.id}">${h.name}</option>`)].join('');
@@ -8340,7 +8709,7 @@ function renderModalContent(name) {
           </div>
           <div class="card" style="padding:13px;max-height:530px;overflow-y:auto;">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-              <div><h3 style="margin:0;">${g.icon} ${g.name}</h3><div style="font-size:10px;color:var(--text-muted);">${g.cat} · ${(m.vol24||g.vol||0).toLocaleString()} traded 24h</div></div>
+              <div><h3 style="margin:0;">${g.icon} ${g.name}</h3><div style="font-size:10px;color:var(--text-muted);">${g.cat} · world ${fmtMoney(m.world ?? m.ask)}${m.ship ? ` · shipping +${(m.ship*100).toFixed(1)}%` : ''} · ${(m.vol24||g.vol||0).toLocaleString()} a day</div></div>
               <span class="tag">PLAYER MARKET</span>
             </div>
             <div class="grid-3" style="gap:6px;margin-bottom:9px;">
@@ -8385,9 +8754,11 @@ function renderModalContent(name) {
           </div>
         </div>`;
     } else if (et === 'shares') {
-      tb = `<table><thead><tr><th>Company</th><th>Price</th><th>Change</th><th>Held</th><th>Trade</th></tr></thead><tbody>
-        ${[...S.companies,...S.playerCompanies].map(c=>`<tr><td><strong>${c.name}</strong> <span class="tag">${c.ticker}</span></td><td>${fmtMoney(c.price)}</td><td style="color:${c.change>=0?'var(--green)':'var(--red)'};">${c.change}%</td><td>${S.sharesHeld[c.ticker]?.qty||0}</td>
-        <td><button class="btn btn-sm btn-green" onclick="tradeShare('${c.ticker}',1)">Buy 1</button> <button class="btn btn-sm btn-red" onclick="tradeShare('${c.ticker}',-1)">Sell 1</button></td></tr>`).join('')}</tbody></table>`;
+      tb = renderSharesTab();
+    } else if (et === 'options') {
+      tb = renderOptionsTab();
+    } else if (et === 'bank') {
+      tb = renderBankTab();
     } else if (et === 'myorders') {
       const ordHtml = S.orders.map((o,i)=>`<div class="card" style="padding:9px;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;"><span>📈 BUY LIMIT · ${o.qty}x ${goodById(o.goodId)?.name} @ ${fmtMoney(o.price)}</span><button class="btn btn-sm btn-red" onclick="S.player.money+=S.orders[${i}].escrow;S.orders.splice(${i},1);renderModalContent('exchange');refreshAllUI()">Cancel</button></div>`).join('');
       const delHtml = S.deliveries.map((d,i)=>`<div class="card" style="padding:10px;margin-bottom:6px;display:flex;justify-content:space-between;"><span>📦 ${d.qty}x ${goodById(d.goodId).name}</span><button class="btn btn-sm btn-green" onclick="addToBag('${d.goodId}',${d.qty});S.deliveries.splice(${i},1);renderModalContent('exchange')">Loot to Bag</button></div>`).join('');
@@ -8397,6 +8768,7 @@ function renderModalContent(name) {
     }
     bodyEl.innerHTML = `<div class="tabs">${tabs.map(([id,l])=>`<button class="tab-btn ${et===id?'active':''}" onclick="S.ui.exchangeTab='${id}';renderModalContent('exchange')">${l}</button>`).join('')}</div>${tb}`;
     if (et === 'market') setTimeout(() => drawExchangeChart(g.id), 10);
+    if (et === 'shares') setTimeout(drawShareChart, 10);
   } else if (name === 'quests') {
     const claimable = INITIAL_QUESTS.filter(q => S.quests.completed.includes(q.id) && !S.quests.claimed.includes(q.id));
     titleEl.innerHTML = `📜 Quests (${S.quests.claimed.length} of ${INITIAL_QUESTS.length} core)`;
@@ -8449,7 +8821,7 @@ function renderModalContent(name) {
       }).join('')}</div>`;
   } else if (name === 'company') {
     titleEl.innerHTML = '🏢 Company Terminal';
-    bodyEl.innerHTML = `<div class="card" style="padding:14px;margin-bottom:12px;"><h3 style="margin-top:0;">Found a Company ($5,000)</h3><div style="display:flex;gap:8px;"><input id="comp-name" class="input" placeholder="Company Name" style="flex:1;"/><input id="comp-ticker" class="input" placeholder="TICKER" maxlength="5" style="width:90px;"/><button class="btn btn-primary" onclick="foundCompany()">Found</button></div></div>`;
+    bodyEl.innerHTML = `${renderCompanyEconomy()}<div class="card" style="padding:14px;margin-bottom:12px;"><h3 style="margin-top:0;">Found a Company ($5,000)</h3><div style="display:flex;gap:8px;"><input id="comp-name" class="input" placeholder="Company Name" style="flex:1;"/><input id="comp-ticker" class="input" placeholder="TICKER" maxlength="5" style="width:90px;"/><button class="btn btn-primary" onclick="foundCompany()">Found</button></div></div>`;
   } else if (name === 'fasttravel') {
     titleEl.innerHTML = '✈️ Fast Travel (World Hubs & 3D Monuments)';
     bodyEl.innerHTML = `
@@ -8513,12 +8885,6 @@ function drawExchangeChart(goodId) {
     gtx.lineTo(c.width - 10, c.height - 12); gtx.lineTo(10, c.height - 12); gtx.closePath();
     gtx.fillStyle = 'rgba(239,68,68,0.16)'; gtx.fill();
   }
-}
-function tradeShare(tk, d) {
-  const c = [...S.companies,...S.playerCompanies].find(x=>x.ticker===tk); if (!c) return;
-  if (d>0 && S.player.money>=c.price) { S.player.money-=c.price; S.sharesHeld[tk]={qty:(S.sharesHeld[tk]?.qty||0)+1}; }
-  else if (d<0 && (S.sharesHeld[tk]?.qty||0)>=1) { S.sharesHeld[tk].qty--; S.player.money+=c.price; }
-  renderModalContent('exchange'); refreshAllUI();
 }
 function claimQuest(id) {
   const q = INITIAL_QUESTS.find(x=>x.id===id); if (!q||S.quests.claimed.includes(id)) return;
@@ -8852,7 +9218,7 @@ function updateQuestBadge() {
   const b = document.getElementById('quest-badge'); b.textContent = pending; b.style.display = pending>0?'flex':'none';
 }
 function renderTicker() {
-  const cos = [...S.companies, ...S.playerCompanies];
+  const cos = listedCompanies();
   document.getElementById('ticker-track').innerHTML = cos.map(c => `<button class="tick-row" onclick="S.ui.exchangeTab='shares';toggleMarkets(false);openModal('exchange')"><span>${c.name}</span><span>${fmtMoney(c.price)}</span><span class="c" style="color:${c.change>=0?'var(--green)':'var(--red)'};">${c.change>=0?'▲':'▼'} ${Math.abs(c.change)}%</span></button>`).join('');
   // the chip shows the whole market's average move
   const avg = cos.length ? cos.reduce((a, c) => a + (Number(c.change) || 0), 0) / cos.length : 0;
@@ -8947,6 +9313,7 @@ window.addEventListener('keydown', e => {
   }
 });
 
+econBoot();
 migrateLandRules();
 // Atlas interface: existing saves on the old default theme move to the new default once (any other choice stays)
 if (!S.settings.atlasUi) { S.settings.atlasUi = 1; if (!S.settings.theme || S.settings.theme === 'clay') S.settings.theme = 'atlas'; }

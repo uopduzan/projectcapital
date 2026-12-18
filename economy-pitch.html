@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Project Capital economy</title>
+<meta name="claude:search" content="A one-page proposal for the economy of a world-map business game. It explains how prices, regions, companies, stocks and options work, with a live price simulation you can shock with supply cuts, market dumps and a new content pack. Laid out like a clean product brief in white, ink and cobalt.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#f6f8fa,#0e141b);--panel:light-dark(#fff,#17202a);--ink:light-dark(#15202b,#e8edf2);--mute:light-dark(#5b6b78,#9aa8b5);
+--line:light-dark(#dfe5ea,#2a3642);--acc:light-dark(#2a5bd7,#7b9dff);--soft:light-dark(#e8eefc,#1c2a4a);
+--grn:light-dark(#0f8a4f,#3ccf8e);--red:light-dark(#d93a3f,#ff7074);--amb:light-dark(#b86e00,#f5a524);
+--hero:light-dark(#11285f,#0a1736)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Figtree,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,60px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-size:clamp(32px,4.6vw,50px);line-height:1.05;font-weight:800;margin:0 0 14px;letter-spacing:-.5px}
+h2{font-size:clamp(26px,3vw,34px);line-height:1.1;font-weight:800;margin:0 0 8px;letter-spacing:-.3px}
+h3{font-size:18px;margin:0 0 4px}
+p{margin:0 0 12px;max-width:68ch}
+.lede{color:var(--mute);font-size:17px;margin-bottom:22px}
+.scroll{display:flex;gap:6px;overflow-x:auto;padding:10px max(5vw,16px);background:var(--panel);border-bottom:1px solid var(--line)}
+.scroll a{flex:none;color:var(--ink);text-decoration:none;font-weight:600;font-size:14px;padding:8px 12px;border-radius:999px}
+.scroll a:hover,.scroll a:focus-visible{background:var(--soft);outline:none}
+/* hero */
+.hero{background:var(--hero);color:#fff}
+.hero .wrap{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:clamp(20px,4vw,48px);align-items:center}
+.hero p{color:#c9d5f2}
+.ask{background:rgba(255,255,255,.08);border-radius:16px;padding:14px 16px;margin-top:8px}
+.ask b{color:#fff}
+.ask ul{margin:6px 0 0;padding-left:18px;color:#dbe4fa}
+.demo{background:var(--panel);color:var(--ink);border-radius:22px;padding:18px;box-shadow:0 20px 50px rgba(0,0,0,.28)}
+.demo-top{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px 16px;align-items:baseline}
+.read{font-size:34px;font-weight:800;font-variant-numeric:tabular-nums;letter-spacing:-.5px}
+.read small{font-size:14px;color:var(--mute);font-weight:500;margin-left:6px;letter-spacing:0}
+.stats{display:flex;gap:16px;font-size:14px;color:var(--mute);flex-wrap:wrap}
+.stats b{color:var(--ink);font-variant-numeric:tabular-nums}
+svg{display:block;width:100%}
+.ctl{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+button{font:600 14px Figtree,system-ui,sans-serif;min-height:44px;padding:0 14px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
+button[aria-pressed=true]{background:var(--acc);color:#fff;border-color:transparent}
+button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.note{font-size:13px;color:var(--mute);margin:10px 0 0}
+/* layers */
+.steps{display:grid;gap:10px;margin-top:18px}
+.step{display:grid;grid-template-columns:minmax(0,220px) minmax(0,1fr);gap:16px;background:var(--panel);border-radius:16px;padding:16px 18px;border:1px solid var(--line)}
+.step h3{font-size:17px}
+.step .tag{font-size:13px;color:var(--acc);font-weight:700}
+.step p{margin:0;color:var(--mute)}
+.step p b{color:var(--ink)}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:12px;margin-top:18px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px 18px}
+.card p{margin:0;color:var(--mute);font-size:15.5px}
+.big{font-size:30px;font-weight:800;color:var(--acc);line-height:1.1;margin-bottom:4px;font-variant-numeric:tabular-nums}
+/* contract */
+.rules{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:18px}
+.rules .card h3{display:flex;align-items:center;gap:8px}
+.dot{width:10px;height:10px;border-radius:50%;flex:none}
+.rules ul{margin:6px 0 0;padding-left:18px;color:var(--mute);font-size:15px}
+.oil{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;margin-top:20px;background:var(--panel);border:1px solid var(--line);border-radius:18px;overflow:hidden}
+.oil>div{padding:18px}
+.oil>div+div{border-left:1px solid var(--line)}
+.oil .when{font-weight:800;font-size:17px;margin-bottom:6px}
+.oil p{font-size:15px;color:var(--mute);margin:0}
+.bar{height:10px;border-radius:5px;display:flex;overflow:hidden;margin:10px 0 8px}
+.bar i{display:block;height:100%}
+.leg{font-size:13px;color:var(--mute)}
+/* sectors */
+.sec{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,230px),1fr));gap:8px;margin-top:16px}
+.sec div{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 12px;font-size:15px;display:flex;justify-content:space-between;gap:10px;align-items:center}
+.sec span{font-size:13px;font-weight:700;padding:2px 8px;border-radius:999px;white-space:nowrap}
+.full{background:var(--soft);color:var(--acc)}
+.stand{background:light-dark(#f1f3f5,#232d38);color:var(--mute)}
+/* markets */
+.mk{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:18px}
+.mk ul{margin:8px 0 0;padding-left:18px;font-size:15.5px}
+.mk li{margin-bottom:5px}
+.mk .later li{color:var(--mute)}
+/* phases */
+.ph{display:grid;gap:8px;margin-top:18px}
+.ph div{display:grid;grid-template-columns:44px minmax(0,1fr) minmax(0,1.2fr);gap:14px;align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px 16px}
+.ph em{font-style:normal;width:36px;height:36px;border-radius:50%;background:var(--soft);color:var(--acc);font-weight:800;display:grid;place-items:center}
+.ph b{font-size:16px}
+.ph span{color:var(--mute);font-size:15px}
+.dec{display:grid;gap:8px;margin-top:16px}
+.dec div{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:16px;padding:14px 0;border-top:1px solid var(--line)}
+.dec b{font-size:16px}
+.dec span{color:var(--mute)}
+footer{color:var(--mute);font-size:14px}
+@media(max-width:860px){.hero .wrap,.rules,.oil,.mk{grid-template-columns:minmax(0,1fr)}.oil>div+div{border-left:0;border-top:1px solid var(--line)}.step,.dec div{grid-template-columns:minmax(0,1fr);gap:4px}.ph div{grid-template-columns:36px minmax(0,1fr)}.ph span{grid-column:2}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+
+<section class="band hero">
+  <div class="wrap">
+    <div>
+      <h1>One economy that stays stable and that new content plugs into</h1>
+      <p>Every good, region and company runs on one simple rule: prices follow stockpiles. Content packs add detail on top. They never replace the rules underneath, so oil, food or steel can work today and still get deeper later without breaking anything.</p>
+      <div class="ask"><b>What I need from you:</b> approve the design and the five defaults at the bottom. After that, Phase 1 can start.</div>
+    </div>
+    <div class="demo" aria-label="Live crude oil price simulation">
+      <div class="demo-top">
+        <div class="read" id="rd">$72.00<small>crude oil, per barrel</small></div>
+        <div class="stats"><span>Day <b id="sd">150</b></span><span>Low <b id="lo">–</b></span><span>High <b id="hi">–</b></span></div>
+      </div>
+      <svg id="ch" height="210" role="img" aria-label="Crude oil price over 150 game days"></svg>
+      <div class="bar" id="hb" aria-hidden="true"></div>
+      <div class="leg">Who supplies the oil: <span style="color:var(--mute)">■ stand-in producers</span> · <span style="color:var(--amb)">■ oil pack rigs and wells</span></div>
+      <div class="ctl">
+        <button id="b-shock" aria-pressed="false">Gulf outage, 30 days</button>
+        <button id="b-dump" aria-pressed="false">You dump 25 days of supply</button>
+        <button id="b-pack" aria-pressed="false">Oil pack installed</button>
+      </div>
+      <p class="note">This runs the real proposed price model in your browser. Turn the events on and off: prices spike or crash, then return to normal. Installing the pack doesn't move the price at all.</p>
+    </div>
+  </div>
+</section>
+
+<nav class="scroll" aria-label="Sections">
+  <a href="#how">How it works</a><a href="#stable">Why it's stable</a><a href="#packs">Why packs can't break it</a><a href="#sectors">Industries</a><a href="#markets">Stocks and options</a><a href="#build">Build order</a><a href="#decide">Your decisions</a>
+</nav>
+
+<section class="band" id="how">
+  <div class="wrap">
+    <h2>Five layers, each with one job</h2>
+    <p class="lede">The engine never names a specific good. Everything it knows comes from data tables, which is what lets content packs grow the game safely.</p>
+    <div class="steps">
+      <div class="step"><div><div class="tag">Layer 1</div><h3>Catalogue</h3></div><p><b>Goods, services, recipes, building types and sectors are rows in a table</b>, each with a permanent id. A content pack adds rows. The engine has no oil-specific code, so oil is just data.</p></div>
+      <div class="step"><div><div class="tag">Layer 2</div><h3>Regions</h3></div><p><b>Each metro or county is one cell</b> holding population, income, jobs per sector, demand and production capacity. It's seeded from the real map's building mix plus a small table of country averages. Only regions you've visited and the major metros update live; the rest hold steady averages.</p></div>
+      <div class="step"><div><div class="tag">Layer 3</div><h3>Markets</h3></div><p><b>One market per good.</b> Its price comes from the stockpile compared with a normal level of about 30 days of use, then smoothed. Each region adds a shipping premium based on distance.</p></div>
+      <div class="step"><div><div class="tag">Layer 4</div><h3>Who's buying and selling</h3></div><p><b>Households</b> split their income across food, housing, transport, goods and services. <b>NPC industry</b> is simulated in bulk for each region and sector. <b>Named companies</b> own slices of that industry. <b>You</b> follow the same rules as everyone else. Real buildings near you become actual businesses, each a slice of its region's totals.</p></div>
+      <div class="step"><div><div class="tag">Layer 5</div><h3>Money and finance</h3></div><p><b>Every dollar moves between two accounts.</b> On top sit banks and loans, company accounts, stocks and options. All of it reads the same company books.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="stable" style="background:var(--panel)">
+  <div class="wrap">
+    <h2>Why it stays stable</h2>
+    <p class="lede">Economy games usually fail through runaway inflation, prices crashing to zero, or prices swinging back and forth forever. Each of these has a specific guard.</p>
+    <div class="cols">
+      <div class="card"><div class="big">Stockpiles</div><h3>Prices come from supply</h3><p>When stock runs low the price rises, so demand falls and producers expand. Prices are smoothed and kept between 0.4× and 3× a real-world reference price.</p></div>
+      <div class="card"><div class="big">Anchors</div><h3>Capacity returns to a baseline</h3><p>NPC producers grow when profitable but drift back toward real-world capacity. That's what stops the demo's price swinging forever.</p></div>
+      <div class="card"><div class="big">Ledger</div><h3>Money can't appear from nowhere</h3><p>Money enters only through defined sources (starting cash, quests) and leaves through defined drains (taxes, fees, upkeep). A daily check confirms the books balance, and a central bank sets interest rates to hold inflation near 2%.</p></div>
+      <div class="card"><div class="big">Depth</div><h3>You can move prices, not break them</h3><p>Market depth scales with real trading volume. A big trade moves the price, and the market absorbs it over time.</p></div>
+      <div class="card"><div class="big">1 min</div><h3>Light enough to run on a phone</h3><p>One update per game hour (a real minute at 1× speed). The work is a few thousand multiplications per update, so it costs nothing next to the 3D map.</p></div>
+      <div class="card"><div class="big">100 days</div><h3>Tested before every release</h3><p>A scripted run of 100 game days with no player, plus shock tests, must keep prices in range, keep the books balanced, and recover from every shock.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="packs">
+  <div class="wrap">
+    <h2>Why content packs can't break it: stand-ins</h2>
+    <p class="lede">Every good is supplied by a stand-in producer from day one: real-world capacity spread over the regions that really produce it. A content pack doesn't create an industry. It takes over from the stand-in, keeping total supply the same, so prices and saved games carry on unchanged.</p>
+    <div class="rules">
+      <div class="card"><h3><i class="dot" style="background:var(--grn)"></i>Packs can add</h3><ul><li>New goods, recipes, machines and buildings</li><li>New sectors and NPC companies</li><li>Events such as storms, strikes and discoveries</li></ul></div>
+      <div class="card"><h3><i class="dot" style="background:var(--acc)"></i>Packs can refine</h3><ul><li>Replace a stand-in with detailed producers</li><li>Split one good into grades, such as light and heavy crude</li><li>Add more steps to a production chain</li></ul></div>
+      <div class="card"><h3><i class="dot" style="background:var(--red)"></i>Packs can't change</h3><ul><li>Units: everything is per game day</li><li>The price rule and the money ledger</li><li>Existing ids. Old saves always load, and a missing pack falls back to its stand-ins.</li></ul></div>
+    </div>
+    <div class="oil">
+      <div><div class="when">Today</div><div class="bar"><i style="width:100%;background:var(--line)"></i></div><p>Crude oil is a number on the Exchange that drifts randomly. Pumpjacks and refineries exist, but nobody else makes or uses fuel.</p></div>
+      <div><div class="when">Base version</div><div class="bar"><i style="width:94%;background:var(--mute)"></i><i style="width:6%;background:var(--acc)"></i></div><p>Stand-in oil fields in Texas, the Gulf, the North Sea and the Middle East. Refineries turn crude into fuels. Drivers buy gasoline and trucks buy diesel. Your pumpjack competes in that real market.</p></div>
+      <div><div class="when">Oil pack</div><div class="bar"><i style="width:30%;background:var(--mute)"></i><i style="width:64%;background:var(--amb)"></i><i style="width:6%;background:var(--acc)"></i></div><p>Exploration, reservoirs, rigs, pipelines and oil futures. Detailed producers take over the stand-ins' share over 10 game days. The price doesn't move.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="sectors" style="background:var(--panel)">
+  <div class="wrap">
+    <h2>All 18 industries work from day one</h2>
+    <p class="lede">"Playable" means you can run a business there. "Stand-in" means NPCs supply it and you can buy from it, sell to it and invest in it, until a pack makes it playable.</p>
+    <div class="sec" id="secs"></div>
+  </div>
+</section>
+
+<section class="band" id="markets">
+  <div class="wrap">
+    <h2>Stocks and options, kept simple to start</h2>
+    <p class="lede">Share prices come from company books, not random noise. Options are priced with the standard Black–Scholes formula, using each stock's own volatility. Your risk is always capped.</p>
+    <div class="mk">
+      <div class="card"><h3>In the base version</h3><ul>
+        <li>About 30 listed companies with real accounts: revenue, costs, profit, cash and debt</li>
+        <li>Earnings every game week. Price = earnings × sector multiple, plus a small mood factor that fades</li>
+        <li>Dividends, a market index and sector indexes</li>
+        <li>Buy and sell shares with market or limit orders. A 10% daily limit pauses a stock that moves too far</li>
+        <li>Your companies can go public after 4 profitable weeks</li>
+        <li>Calls and puts on the 10 biggest stocks and the index, with weekly and monthly expiries and strikes around the current price</li>
+        <li>You can buy options, or sell them only when covered: calls against shares you own, puts against cash you set aside. Settled in cash, with automatic exercise when profitable</li>
+      </ul></div>
+      <div class="card later"><h3>Later, without changing the base</h3><ul>
+        <li>Short selling and margin accounts, with margin calls</li>
+        <li>Selling uncovered options; spreads and other multi-leg strategies</li>
+        <li>Commodity futures (oil, wheat, metals) settled against the Exchange price</li>
+        <li>Bonds, credit ratings and defaults</li>
+        <li>Index funds and sector ETFs</li>
+        <li>Takeovers, insider events and earnings surprises from content packs</li>
+      </ul></div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="build" style="background:var(--panel)">
+  <div class="wrap">
+    <h2>Nine phases, each tested before the next</h2>
+    <p class="lede">Each phase is its own update, and the game stays playable between them. A phase is done only when its check passes.</p>
+    <div class="ph" id="phs"></div>
+  </div>
+</section>
+
+<section class="band" id="decide">
+  <div class="wrap">
+    <h2>Five defaults to approve</h2>
+    <p class="lede">I picked each of these so it can be changed later without breaking saved games. A yes to all five is enough to start.</p>
+    <div class="dec" id="decs"></div>
+    <footer style="margin-top:28px">Project Capital · economy proposal, December 2026 · full detail in ECONOMY_PLAN.md</footer>
+  </div>
+</section>
+
+<script>
+{
+const S = [
+  ['Farming and food processing','Playable'],['Mining','Playable'],['Oil, gas and refining','Playable'],['Utilities and power','Playable'],
+  ['Construction','Stand-in'],['Metals and machinery','Playable'],['Chemicals and plastics','Playable'],['Textiles and clothing','Playable'],
+  ['Electronics','Stand-in'],['Vehicles','Stand-in'],['Wholesale','Stand-in'],['Retail and grocery','Playable'],
+  ['Transport and warehousing','Playable'],['Hospitality and restaurants','Playable'],['Real estate','Playable'],
+  ['Finance and banking','Stand-in'],['Healthcare','Stand-in'],['Education and tech services','Stand-in']
+];
+document.getElementById('secs').innerHTML = S.map(([n, k]) => `<div>${n}<span class="${k === 'Playable' ? 'full' : 'stand'}">${k}</span></div>`).join('');
+
+const P = [
+  ['Core engine','Catalogue, game-day clock, money ledger, save upgrade','The books balance across 100 days with nothing happening'],
+  ['Regions','Population, income, jobs and demand seeded from the map','Any place shows sensible numbers'],
+  ['Markets','Stockpile pricing, stand-in supply, shipping costs','The three shocks in the demo settle back to normal'],
+  ['Consumers and shops','Household spending, competing on price','An overpriced shop sells less'],
+  ['Costs and staff','Wages, power, tax, upkeep','A badly run business loses money'],
+  ['Industries','All 18 industries, with goods chains filled in','Every industry can be bought from, sold to and invested in'],
+  ['Companies and stocks','Company accounts, earnings, dividends, going public','Share prices follow profit'],
+  ['Options and banks','Calls, puts, loans, interest rates','Options prices match the formula; inflation stays near 2%'],
+  ['Map businesses and progression','Real buildings become businesses; start-small progression','A new player can grow a pizza cart into a company']
+];
+document.getElementById('phs').innerHTML = P.map(([t, d, c], i) => `<div><em>${i + 1}</em><b>${t}<br><span style="font-weight:400">${d}</span></b><span>Check: ${c}</span></div>`).join('');
+
+const D = [
+  ['A game day lasts 24 minutes at 1× speed','So one game hour = one real minute, and a game week ≈ 2.8 hours. Fast enough for things to happen in one sitting.'],
+  ['Companies report earnings every game week','A game "quarter" is one week, so share prices react within a play session.'],
+  ['No short selling or margin in the base version','Your losses can never exceed what you put in. Both come later.'],
+  ['Options are bought, or sold only when covered, and settled in cash','Your risk is always capped, and there are no physical deliveries.'],
+  ['Reference prices start from real-world 2026 levels','Crude about $72, wheat and steel near their real prices, so the world feels familiar.']
+];
+document.getElementById('decs').innerHTML = D.map(([a, b]) => `<div><b>${a}</b><span>${b}</span></div>`).join('');
+
+// the proposed price model, the same one the game will run (one row per game day)
+const ev = { shock: false, dump: false, pack: false };
+function run() {
+  const p0 = 72, D0 = 100, C0 = 100, T = 30 * D0;
+  let I = T, p = p0, cs = C0, cp = 0;
+  const out = [];
+  for (let t = 0; t <= 150; t++) {
+    if (ev.pack && t >= 70 && t < 80) { const mv = Math.min(cs, (cs + cp) / 10); cs -= mv; cp += mv; }
+    const C = cs + cp;
+    const S = C * (ev.shock && t >= 25 && t < 55 ? 0.7 : 1);
+    if (ev.dump && t === 25) I += 2500;
+    const D = D0 * Math.pow(p / p0, -0.25) * (1 + 0.03 * Math.sin(t * 2 * Math.PI / 30));
+    I = Math.max(50, I + S - D);
+    const pt = Math.min(3 * p0, Math.max(0.4 * p0, p0 * Math.pow(T / I, 0.7)));
+    p += 0.35 * (pt - p);
+    const nC = Math.min(1.6 * C0, Math.max(0.5 * C0, C + 0.03 * (p / p0 - 1) * C0 - 0.06 * (C - C0) - 0.02 * (I - T) / 30));
+    cs *= nC / C; cp *= nC / C;
+    out.push({ p, pack: cp / (cs + cp) });
+  }
+  return out;
+}
+const svg = document.getElementById('ch');
+function draw() {
+  const d = run(), w = svg.clientWidth || 600, h = 210, l = 34, b = 22, top = 8;
+  const lo = 40, hi = 120, x = i => l + (w - l - 6) * i / (d.length - 1), y = v => top + (h - top - b) * (1 - (v - lo) / (hi - lo));
+  const grid = [40, 72, 120].map(v => `<line x1="${l}" x2="${w - 6}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)" ${v === 72 ? 'stroke-dasharray="4 4"' : ''}/><text x="${l - 6}" y="${y(v) + 4}" text-anchor="end" font-size="12" fill="var(--mute)">$${v}</text>`).join('');
+  const days = [0, 50, 100, 150].map(i => `<text x="${x(i)}" y="${h - 4}" text-anchor="${i ? (i === 150 ? 'end' : 'middle') : 'start'}" font-size="12" fill="var(--mute)">day ${i}</text>`).join('');
+  const marks = [ev.shock && [25, 55, 'outage'], ev.dump && [25, 26, 'dump']].filter(Boolean).map(([a, c, n]) => `<rect x="${x(a)}" y="${top}" width="${Math.max(2, x(c) - x(a))}" height="${h - top - b}" fill="var(--red)" opacity=".08"/>`).join('')
+    + (ev.pack ? `<rect x="${x(70)}" y="${top}" width="${x(80) - x(70)}" height="${h - top - b}" fill="var(--amb)" opacity=".12"/>` : '');
+  const path = d.map((r, i) => (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(Math.min(hi, Math.max(lo, r.p))).toFixed(1)).join('');
+  svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+  svg.innerHTML = grid + marks + `<path d="${path}" fill="none" stroke="var(--acc)" stroke-width="2.5" stroke-linejoin="round"/>` + days;
+  const ps = d.map(r => r.p);
+  document.getElementById('rd').firstChild.textContent = '$' + ps[ps.length - 1].toFixed(2);
+  document.getElementById('lo').textContent = '$' + Math.min(...ps).toFixed(0);
+  document.getElementById('hi').textContent = '$' + Math.max(...ps).toFixed(0);
+  document.getElementById('hb').innerHTML = d.filter((_, i) => i % 3 === 0).map(r => `<i style="flex:1;background:${r.pack > 0.5 ? 'var(--amb)' : 'var(--mute)'};opacity:${r.pack > 0.5 ? 1 : 0.35}"></i>`).join('');
+}
+for (const k of ['shock', 'dump', 'pack']) {
+  const btn = document.getElementById('b-' + k);
+  btn.addEventListener('click', () => { ev[k] = !ev[k]; btn.setAttribute('aria-pressed', ev[k]); draw(); });
+}
+const ro = new ResizeObserver(draw); ro.observe(svg);
+draw();
+}
+</script>
+</body>
+</html>
