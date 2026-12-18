@@ -1354,7 +1354,7 @@ function createDefaultState() {
       gi:'Ultra', bounceLight:true, softShadows:'High', reflections:'High', clouds:true, cloudQuality:'High',
       taa:true, sharpening:'Medium', toneCurve:'Filmic', eyeAdaptation:true, colourStyle:'Natural',
       pedCrowds:'Normal', carTraffic:'Normal', ambientFigures:true, chimneySmoke:true, trees:true, detailDist:1,
-      ownershipOverlay:'Soft tint', language:'English', speechBubbles:true, contentMarkers:true, propertyPins:true, ownerPins:true,
+      ownershipOverlay:'Soft tint', language:'English', speechBubbles:true, contentMarkers:true, propertyPins:true, ownerPins:true, hoverInfo:false,
       volume:20, soundOn:true, fxVol:100, ambienceVol:100, notifyDevice:false, telemetry:true, analytics:true,
       panSpeed:1, perfOverlay:false, traffic3d:true
     },
@@ -6865,7 +6865,7 @@ function updateMapHoverTooltip(e) {
     tip.innerHTML = `<strong>🏛️ ${lmHover.name}</strong><div style="color:var(--amber)">Protected Landmark · ${lmHover.heightM}m</div><div style="color:var(--text-muted);margin-top:2px;">${lmHover.kind==='commercial_protected'?'Click to inspect & rent suites':'View-only World Monument'}</div>`;
     tip.style.left = Math.min(window.innerWidth - 265, e.point.x + 14) + 'px';
     tip.style.top = Math.min(window.innerHeight - 100, e.point.y + 14) + 'px';
-    tip.style.display = 'block';
+    tip.style.display = S.settings.hoverInfo ? 'block' : 'none'; // info shows on click; hover only highlights
     return;
   }
 
@@ -6875,7 +6875,7 @@ function updateMapHoverTooltip(e) {
     tip.innerHTML = `<strong>🏭 ${indHover.name}</strong><div style="color:var(--amber)">AI Industrial Super Center · ${indHover.capacityBpd.toLocaleString()} bpd</div><div style="color:var(--text-muted);margin-top:2px;">Refining Crude Oil → Gasoline, Diesel, Jet Fuel & Propane</div>`;
     tip.style.left = Math.min(window.innerWidth - 265, e.point.x + 14) + 'px';
     tip.style.top = Math.min(window.innerHeight - 100, e.point.y + 14) + 'px';
-    tip.style.display = 'block';
+    tip.style.display = S.settings.hoverInfo ? 'block' : 'none'; // info shows on click; hover only highlights
     return;
   }
 
@@ -6897,7 +6897,7 @@ function updateMapHoverTooltip(e) {
     tip.innerHTML = `<strong>${name}</strong><div style="color:var(--text-muted)">${hero ? hero.type : 'Real Footprint'} · ${hero ? hero.floors : floors} floors${lot ? ` · ${lot.area.toLocaleString()} m² lot` : ''}</div><div style="color:var(--accent);margin-top:3px;">${lot ? `Building + lot ${fmtShort(lot.price)} · ` : ''}Click for Deed & 3D Interior</div>`;
     tip.style.left = Math.min(window.innerWidth - 265, e.point.x + 14) + 'px';
     tip.style.top = Math.min(window.innerHeight - 100, e.point.y + 14) + 'px';
-    tip.style.display = 'block';
+    tip.style.display = S.settings.hoverInfo ? 'block' : 'none'; // info shows on click; hover only highlights
     return;
   }
 
@@ -6920,7 +6920,7 @@ function updateMapHoverTooltip(e) {
       <div style="color:${rp.owned ? 'var(--amber)' : 'var(--green)'};margin-top:2px;">${fmtShort(rp.price)} · ${rp.owner || 'For Sale'} (${rp.tierLabel})</div>`;
     tip.style.left = Math.min(window.innerWidth - 275, e.point.x + 14) + 'px';
     tip.style.top = Math.min(window.innerHeight - 105, e.point.y + 14) + 'px';
-    tip.style.display = 'block';
+    tip.style.display = S.settings.hoverInfo ? 'block' : 'none'; // info shows on click; hover only highlights
     return;
   }
   clearHover();
@@ -9168,6 +9168,7 @@ function renderSettingsModalContent(bodyEl) {
       ${row('Ownership overlay', seg('ownershipOverlay', [['Off'],['Soft tint'],['Flat color'],['Top wash']]), 'live')}
       ${row('Language', seg('language', [['English'],['Español'],['Deutsch'],['Français']]))}
       ${row('Worker speech bubbles', seg('speechBubbles', [[true,'On'],[false,'Off']]), 'live')}
+      ${row('Info popup when hovering', seg('hoverInfo', [[false,'Off (click for info)'],[true,'On']]), 'live')}
       ${row('Labels on your property', seg('propertyPins', [[true,'On'],[false,'Off']]), 'live')}
       ${row('Owner labels on other buildings', seg('ownerPins', [[true,'On'],[false,'Off']]), 'live')}
       ${row('New content markers', seg('contentMarkers', [[true,'On'],[false,'Off']]), 'live')}`;
