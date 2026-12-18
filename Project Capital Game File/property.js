@@ -320,11 +320,9 @@ function estates() {
   for (let i = 0; i < plots.length; i++) for (let j = i + 1; j < plots.length; j++) if (find(i) !== find(j) && plotsTouch(plots[i], plots[j])) parent[find(i)] = find(j);
   const groups = new Map();
   plots.forEach((p, i) => { const r = find(i); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(p); });
-  const pc = PC();
   EST.list = [...groups.values()].map(ps => {
     ps.sort((a, b) => a.id < b.id ? -1 : 1);
-    let geom = ps.map(p => [p.ring]);
-    if (pc && ps.length > 1) { try { geom = pc.union(...ps.map(p => [p.ring])); } catch (e) { /* keep separate rings */ } }
+    const geom = ps.map(p => [p.ring]); // each plot keeps its own ring (the clipping library can lock up on shared edges)
     const area = ps.reduce((a, p) => a + (p.area || ringAreaM2(p.ring)), 0);
     const custom = ps.map(p => S.landNames?.[p.id]).find(Boolean);
     const h = Math.abs(Math.round(ps[0].lng * 1000) * 7 + Math.round(ps[0].lat * 1000) * 13);
@@ -461,11 +459,33 @@ function updatePropertyPins(now) {
 }
 
 /* ---------- 7. zones: create, upgrade, run ---------- */
+// Sutherland–Hodgman: clip any ring against a convex ring. Never throws, never locks up.
+function clipToConvex(subject, clip) {
+  const open = r => (r.length > 1 && r[0][0] === r[r.length - 1][0] && r[0][1] === r[r.length - 1][1]) ? r.slice(0, -1) : r.slice();
+  const c = open(clip);
+  let area = 0; for (let i = 0; i < c.length; i++) { const a = c[i], b = c[(i + 1) % c.length]; area += a[0] * b[1] - b[0] * a[1]; }
+  const sg = area >= 0 ? 1 : -1;
+  let out = open(subject);
+  for (let i = 0; i < c.length && out.length; i++) {
+    const A = c[i], B = c[(i + 1) % c.length];
+    const inside = P => sg * ((B[0] - A[0]) * (P[1] - A[1]) - (B[1] - A[1]) * (P[0] - A[0])) >= 0;
+    const cut = (P, Q) => { const x1 = A[0], y1 = A[1], x2 = B[0], y2 = B[1], x3 = P[0], y3 = P[1], x4 = Q[0], y4 = Q[1];
+      const d = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4); if (!d) return P;
+      const t = ((x1 - x3) * (y3 - y4) - (y1 - y3) * (x3 - x4)) / d; return [x1 + t * (x2 - x1), y1 + t * (y2 - y1)]; };
+    const inp = out; out = [];
+    let S0 = inp[inp.length - 1];
+    for (const E of inp) {
+      if (inside(E)) { if (!inside(S0)) out.push(cut(S0, E)); out.push(E); }
+      else if (inside(S0)) out.push(cut(S0, E));
+      S0 = E;
+    }
+  }
+  return out.length >= 3 ? [...out, out[0]] : null;
+}
+function bboxRing(mp) { const [x0, y0, x1, y1] = multiBBox(mp); return [[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]; }
 function zonePlotIds(geom) {
   const out = [];
-  for (const p of ownedPlots()) {
-    try { if (PC() && PC().intersection(geom, [p.ring]).length) out.push(p.id); } catch (e) { /* skip */ }
-  }
+  for (const p of ownedPlots()) if (geom.some(poly => { const r = clipToConvex(p.ring, bboxRing([poly])); return r && ringAreaM2(r) > 1; })) out.push(p.id);
   return out;
 }
 function makeZone(type, geom, product) {
@@ -654,18 +674,20 @@ function bindZoneDrag() {
   box.addEventListener('pointercancel', end, true);
 }
 function finishZoneDraft(quad) {
-  const pc = PC(), type = S.ui.zoning.type, T = ZONE_TYPES[type];
-  let geom;
-  try {
-    geom = pc.intersection([quad], ...[pc.union(...ownedPlots().map(p => [p.ring]))]);
-    for (const z of S.zones || []) if (geom.length) geom = pc.difference(geom, z.geom);
-  } catch (e) { geom = []; }
+  const type = S.ui.zoning.type, T = ZONE_TYPES[type];
+  // the box, cut to each plot you own
+  const geom = [];
+  for (const p of ownedPlots()) { const r = clipToConvex(p.ring, quad); if (r && ringAreaM2(r) > 20) geom.push([r]); }
   const area = multiAreaM2(geom);
-  if (!geom.length || area < 300) { setDraft(null); toast(geom.length ? 'Too small: a zone needs at least 0.1 acres' : 'Drag over land you own (not over another zone)', 'red'); return; }
+  if (!geom.length) { setDraft(null); toast('Drag over land you own', 'red'); return; }
+  // zones can't overlap: check the box against each existing zone's box
+  const hit = (S.zones || []).find(z => { const r = clipToConvex(quad, z.quad || bboxRing(z.geom)); return r && ringAreaM2(r) > 40; });
+  if (hit) { setDraft([[quad]], '#d93a3f'); toast(`That box overlaps your ${ZONE_TYPES[hit.type].name.toLowerCase()}: drag around it`, 'red'); return; }
+  if (area < 300) { setDraft(null); toast('Too small: a zone needs at least 0.1 acres', 'red'); return; }
   setDraft(geom, T.color);
   const pole = poleOf(geom), res = resourcesAt(pole[0], pole[1]);
   const product = zoneDefaultProduct(type, null, { res });
-  S.ui.zoneDraft = { type, geom, product };
+  S.ui.zoneDraft = { type, geom, product, quad };
   openZoneDraftPanel();
 }
 function zoneBlockers(type, res, est) {
@@ -682,6 +704,7 @@ function zoneBlockers(type, res, est) {
 function draftZone() {
   const d = S.ui.zoneDraft; if (!d) return null;
   const z = makeZone(d.type, d.geom, d.product);
+  z.quad = d.quad;
   return z;
 }
 function openZoneDraftPanel() {
@@ -883,6 +906,9 @@ function setupZoneLayers() {
   map.addSource('cr-zones', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
   map.addLayer({ id: 'cr-zones-fill', type: 'fill', source: 'cr-zones', minzoom: 11, paint: { 'fill-pattern': ['get', 'pat'], 'fill-opacity': 0.95 } });
   map.addLayer({ id: 'cr-zones-line', type: 'line', source: 'cr-zones', minzoom: 11, paint: { 'line-color': ['get', 'color'], 'line-width': 2.2 } });
+  map.addSource('cr-estate-sel', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+  map.addLayer({ id: 'cr-estate-sel-fill', type: 'fill', source: 'cr-estate-sel', paint: { 'fill-color': 'rgba(245, 158, 11, 0.22)' } });
+  map.addLayer({ id: 'cr-estate-sel-line', type: 'line', source: 'cr-estate-sel', paint: { 'line-color': '#f59e0b', 'line-width': 4 } });
   map.addSource('cr-zone-draft', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
   map.addLayer({ id: 'cr-zone-draft-fill', type: 'fill', source: 'cr-zone-draft', paint: { 'fill-color': ['get', 'color'], 'fill-opacity': 0.28 } });
   map.addLayer({ id: 'cr-zone-draft-line', type: 'line', source: 'cr-zone-draft', paint: { 'line-color': ['get', 'color'], 'line-width': 2.5, 'line-dasharray': [2, 1.5] } });
@@ -908,7 +934,13 @@ function zoneClickAt(e) {
 }
 // owned land outline: one dissolved border per estate
 function estateOutlineFeatures() {
-  return estates().map(e => ({ type: 'Feature', properties: { id: e.plots[0].id, owned: true }, geometry: { type: 'MultiPolygon', coordinates: e.geom } }));
+  return ownedPlots().map(p => ({ type: 'Feature', properties: { id: p.id, owned: true }, geometry: { type: 'Polygon', coordinates: [p.ring] } }));
+}
+// a bold border around the whole estate you clicked, so you can see exactly how much land it is
+function highlightEstate(plotId) {
+  const src = map && map.getSource('cr-estate-sel'); if (!src) return;
+  const e = plotId && estateOfPlot(plotId);
+  src.setData({ type: 'FeatureCollection', features: e ? e.plots.map(p => ({ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [p.ring] } })) : [] });
 }
 
 /* ---------- 12. 3D props on zones ---------- */

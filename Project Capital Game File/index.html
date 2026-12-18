@@ -8414,6 +8414,7 @@ function supplyMachineInputs(leaseId, roomId, itemId) {
 function openPlotPanel(plotId) {
   window._activePlotId = plotId;
   const p = S.plots.find(x => x.id === plotId); if (!p) return;
+  highlightEstate(p.owner === S.player.name ? plotId : null);
   const isYours = p.owner === S.player.name, landH = S.holdings.find(h => h.plotId === p.id);
   const perM2 = p.pricePerM2 || (p.price / Math.max(1, p.area));
   const locTier = perM2 >= 80 ? 'City center' : (perM2 >= 18 ? 'Midtown' : (perM2 >= 3 ? 'City edge' : 'Rural zone'));
@@ -8465,7 +8466,7 @@ function placeOnPlot(plotId, goodId) {
   S.player.money -= price; lh.extractors.push({ id:'ex_'+Date.now(), goodId });
   openPlotPanel(plotId); refreshAllUI();
 }
-function closeLeftPanel() { window._activePlotId = null; document.getElementById('left-tool-panel').classList.remove('open'); placeAnchoredPanel(); }
+function closeLeftPanel() { window._activePlotId = null; highlightEstate(null); document.getElementById('left-tool-panel').classList.remove('open'); placeAnchoredPanel(); }
 
 // Interface icon from the sprite at the top of <body>
 function ico(name, style = '') { return `<svg class="i"${style ? ` style="${style}"` : ''}><use href="#i-${name}"/></svg>`; }
